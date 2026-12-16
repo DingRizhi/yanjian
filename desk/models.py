@@ -80,6 +80,25 @@ class Feed(Owned):
 
 
 class Paper(Owned):
+    trashed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    restored = models.BooleanField(default=False)
+
+    @classmethod
+    def unhandled(cls, user):
+        return cls.objects.filter(
+            owner=user,
+            trashed_at=None,
+            restored=False,
+            inbox=True,
+            star=False,
+            score=0,
+            notes="",
+            file="",
+            status="待读",
+            opened=None,
+            folders__isnull=True,
+        )
+
     uid = models.TextField()
     title = models.TextField()
     zh = models.TextField(blank=True)
@@ -112,6 +131,15 @@ class Paper(Owned):
                 condition=models.Q(score__lte=5), name="paper_score_at_most_five"
             )
         ]
+
+
+class PaperKey(Owned):
+    # A NULL reference marks an explicit permanent deletion. Expiry cascades instead.
+    paper = models.ForeignKey(Paper, null=True, on_delete=models.CASCADE)
+    digest = models.CharField(max_length=64)
+
+    class Meta:
+        unique_together = ("owner", "digest")
 
 
 class Match(models.Model):

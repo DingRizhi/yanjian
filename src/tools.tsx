@@ -257,7 +257,7 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
     return (
       <section className="tools">
         <div className="row between">
-          <p>每天按北京时间检索，结果进入订阅收件箱。</p>
+          <p>每天按北京时间检索，已入库或删除的论文会自动跳过。</p>
           <button className="primary" onClick={() => edit({ kind: "feed" })}>
             <Plus />
             新建订阅
@@ -385,6 +385,9 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
         </form>
         {results?.length === 0 && <p>没有找到相关论文</p>}
         {results?.map((p, i) => {
+          const trashed = state.trash.some(
+            (x) => (x.doi && x.doi === p.doi) || x.title === p.title,
+          );
           const exists = state.papers.some(
             (x) =>
               !x.inbox && ((x.doi && x.doi === p.doi) || x.title === p.title),
@@ -413,10 +416,12 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
               </div>
               <button
                 disabled={exists}
-                onClick={() => run("paper", p, "已收入文献库")}
+                onClick={() =>
+                  trashed ? go("回收站") : run("paper", p, "已收入文献库")
+                }
               >
-                {exists ? <Check /> : <Plus />}
-                {exists ? "已入库" : "收入文献库"}
+                {!trashed && (exists ? <Check /> : <Plus />)}
+                {trashed ? "前往回收站" : exists ? "已入库" : "收入文献库"}
               </button>
             </div>
           );

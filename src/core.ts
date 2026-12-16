@@ -66,6 +66,10 @@ export type State = {
   admin: boolean;
   folders: Folder[];
   papers: Paper[];
+  trash: (Pick<
+    Paper,
+    "id" | "title" | "zh" | "doi" | "score" | "inbox" | "folders" | "saved"
+  > & { trashed_at: string })[];
   models: Model[];
   bindings: { task: string; provider_id: number; prompt: string }[];
   feeds: Feed[];

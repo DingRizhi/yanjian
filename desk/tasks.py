@@ -5,7 +5,9 @@ from datetime import timedelta
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.utils import timezone
+from .identity import digests_v1, remember
 from .models import (
+    PaperKey,
     Job,
     Match,
     Paper,
@@ -45,12 +47,21 @@ def find_paper(user, data):
     papers = Paper.objects.filter(owner=user)
     p = papers.filter(uid=uid(data)).first()
     if not p:
+        p = papers.filter(
+            paperkey__owner=user, paperkey__digest__in=digests_v1(data)
+        ).first()
+    if not p:
         p = papers.filter(title__iexact=data["title"]).first()
     return p
 
 
 @transaction.atomic
 def enqueue(user, kind, paper=None, feed=None, *, fill_only=False):
+    if (
+        paper
+        and not Paper.objects.filter(pk=paper.pk, owner=user, trashed_at=None).exists()
+    ):
+        return False
     attrs = dict(owner=user, kind=kind, paper=paper, feed=feed)
     active = ["queued", "running"]
     if kind == "screen" and Job.objects.filter(**attrs, state="running").exists():
@@ -99,7 +110,9 @@ def validate_pdf(data):
 def store_pdf(paper, data):
     validate_pdf(data)
     with transaction.atomic():
-        current = Paper.objects.get(pk=paper.pk, owner_id=paper.owner_id)
+        current = Paper.objects.get(
+            pk=paper.pk, owner_id=paper.owner_id, trashed_at=None
+        )
         previous = current.file.name
         current.file.save(uuid.uuid4().hex + ".pdf", ContentFile(data), save=False)
         current.save(update_fields=["file"])
@@ -111,10 +124,16 @@ def store_pdf(paper, data):
 def accept(feed, data):
     if (
         not data["title"]
+        or PaperKey.objects.filter(
+            owner=feed.owner, paper=None, digest__in=digests_v1(data)
+        ).exists()
         or ExpiredMatch.objects.filter(feed=feed, uid=uid(data)).exists()
     ):
         return 0
     paper = find_paper(feed.owner, data)
+    if paper and paper.trashed_at:
+        remember(paper, data)
+        return 0
     if not paper:
         paper = Paper.objects.create(
             owner=feed.owner, inbox=True, uid=uid(data), **data
@@ -141,6 +160,9 @@ def accept(feed, data):
                 fields.append(key)
         if fields:
             paper.save(update_fields=fields)
+    remember(paper, data)
+    if not Paper.unhandled(feed.owner).filter(pk=paper.pk).exists():
+        return 0
     _, created = Match.objects.get_or_create(feed=feed, paper=paper)
     if created:
         mode = TranslationPreference.for_user(feed.owner)
@@ -162,7 +184,7 @@ def sync_feed(feed):
     ):
         # A subscription can collect candidates before the user chooses a model.
         pending = feed.match_set.filter(
-            paper__inbox=True, rating="待确认", reason="", paper__owner=feed.owner
+            paper__in=Paper.unhandled(feed.owner), rating="待确认", reason=""
         )
         attempted = Job.objects.filter(
             owner=feed.owner, feed=feed, kind="screen", paper__isnull=False
@@ -174,7 +196,9 @@ def sync_feed(feed):
         try:
             rows = search(name, feed.query, feed.filters)
             count = sum(accept(feed, row) for row in rows)
-            notes.append(f"{name} 匹配 {len(rows)} 篇，新增 {count} 篇")
+            notes.append(
+                f"{name} 匹配 {len(rows)} 篇，新增 {count} 篇，跳过 {len(rows)-count} 篇"
+            )
         except Exception as exc:
             failures += 1
             notes.append(f"{name} 失败 · {error_message(exc)}")
@@ -188,7 +212,11 @@ def sync_feed(feed):
 def run(job):
     if job.kind == "sync":
         return sync_feed(job.feed)
-    p = job.paper
+    p = Paper.objects.filter(pk=job.paper_id, owner=job.owner, trashed_at=None).first()
+    if not p or (
+        job.kind == "screen" and not Paper.unhandled(job.owner).filter(pk=p.pk).exists()
+    ):
+        return "文献已处理，已跳过"
     if job.fill_only and job.kind in FIELDS and getattr(p, FIELDS[job.kind]).strip():
         return "已有内容，已跳过"
     if job.kind == "download":
@@ -226,7 +254,10 @@ def run(job):
         except (ValueError, TypeError, KeyError):
             raise ValueError("模型返回的筛选格式错误，请重试") from None
         if not Match.objects.filter(
-            paper=p, feed=job.feed, feed__criteria=job.feed.criteria
+            paper=p,
+            paper__in=Paper.unhandled(job.owner),
+            feed=job.feed,
+            feed__criteria=job.feed.criteria,
         ).update(rating=rating, reason=verdict["reason"][:500]):
             return "订阅条件已更改"
         if (
@@ -239,7 +270,11 @@ def run(job):
     if job.kind == "summary":
         output = output[:100]
     saved = Paper.objects.filter(
-        pk=p.pk, title=p.title, abstract=p.abstract, **{field: getattr(p, field)}
+        pk=p.pk,
+        trashed_at=None,
+        title=p.title,
+        abstract=p.abstract,
+        **{field: getattr(p, field)},
     ).update(**{field: output})
     return "已生成" if saved else "内容已更改，已保留手动编辑"
 
@@ -255,15 +290,7 @@ def expire_candidates(now):
                 Match.objects.filter(
                     feed=feed,
                     received__lte=now - timedelta(days=days),
-                    paper__owner=feed.owner,
-                    paper__inbox=True,
-                    paper__star=False,
-                    paper__score=0,
-                    paper__notes="",
-                    paper__file="",
-                    paper__status="待读",
-                    paper__opened=None,
-                    paper__folders__isnull=True,
+                    paper__in=Paper.unhandled(feed.owner),
                 )
                 .exclude(paper__job__state__in=["queued", "running"])
                 .select_related("paper")[:200]

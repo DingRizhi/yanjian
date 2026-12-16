@@ -15,7 +15,9 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from .management.commands.invite import issue, history, resolve_legacy
+from .identity import remember
 from .models import (
+    PaperKey,
     Folder,
     Paper,
     Feed,
@@ -115,7 +117,33 @@ def snapshot(user):
         return model.objects.filter(owner=user)
 
     papers = []
-    for p in own(Paper).order_by("-id").prefetch_related("folders", "match_set__feed"):
+    trash = []
+    for p in (
+        own(Paper)
+        .exclude(trashed_at=None)
+        .order_by("-trashed_at", "-id")
+        .only("title", "zh", "doi", "file", "trashed_at", "inbox", "score")
+        .prefetch_related("folders")
+    ):
+        trash.append(
+            dict(
+                id=p.pk,
+                title=p.title,
+                zh=p.zh,
+                doi=p.doi,
+                score=p.score,
+                saved=bool(p.file),
+                inbox=p.inbox,
+                trashed_at=p.trashed_at,
+                folders=[f.pk for f in p.folders.all()],
+            )
+        )
+    for p in (
+        own(Paper)
+        .filter(trashed_at=None)
+        .order_by("-id")
+        .prefetch_related("folders", "match_set__feed")
+    ):
         item = {
             k: getattr(p, k)
             for k in TEXT
@@ -141,7 +169,7 @@ def snapshot(user):
             ],
         )
         papers.append(item)
-    jobs = own(Job)
+    jobs = own(Job).filter(paper__trashed_at__isnull=True)
     feeds = list(own(Feed).values())
     active = dict(
         jobs.filter(kind="sync", state__in=["queued", "running"]).values_list(
@@ -156,6 +184,7 @@ def snapshot(user):
         admin=user.is_staff,
         prompts=PROMPTS,
         papers=papers,
+        trash=trash,
         folders=list(own(Folder).values("id", "name", "parent_id")),
         feeds=feeds,
         models=list(own(Provider).values("id", "name", "url", "model")),
@@ -188,18 +217,24 @@ def edit_paper(user, d):
         if data[field]:
             validate_url(data[field])
     if d.get("id"):
-        p = Paper.objects.get(owner=user, pk=d["id"])
+        p = Paper.objects.get(owner=user, pk=d["id"], trashed_at=None)
         if p.source != data["source"] or p.doi != data["doi"]:
             p.published = False
             p.ranks = []
             p.venue = {}
         for k, v in data.items():
             setattr(p, k, v)
+        duplicate = find_paper(user, data)
+        if duplicate and duplicate.pk != p.pk:
+            raise ValueError("同一文献已存在，请检查文献库、收件箱和回收站")
         p.uid = uid(data)
         p.save()
     else:
         p = find_paper(user, data)
         if p:
+            if p.trashed_at:
+                raise ValueError("该文献已在回收站，请先恢复")
+            remember(p, data, manual=True)
             p.inbox = False
             p.save(update_fields=["inbox"])
             return {"id": p.pk, "duplicate": True}
@@ -214,15 +249,18 @@ def edit_paper(user, d):
             **data
         )
         enrich(p)
+    remember(p, data, manual=True)
     return {"id": p.pk}
 
 
 @transaction.atomic
 def bulk(user, d):
-    qs = Paper.objects.filter(owner=user, pk__in=d["ids"])
+    op = d["op"]
+    qs = Paper.objects.filter(
+        owner=user, pk__in=d["ids"], trashed_at__isnull=op not in ("restore", "purge")
+    )
     if not qs.exists():
         raise ValueError("请选择文献")
-    op = d["op"]
     if op in ("inbox", "star"):
         qs.update(**{op: bool(d["value"])})
     elif op == "status" and d["value"] in ["待读", "在读", "已读"]:
@@ -233,6 +271,16 @@ def bulk(user, d):
             raise ValueError("评分应为 1 至 5 星，0 表示取消评分")
         qs.update(score=score)
     elif op == "delete":
+        Job.objects.filter(owner=user, paper__in=qs, state="queued").delete()
+        for paper in qs:
+            remember(paper, vars(paper))
+        qs.update(trashed_at=timezone.now())
+    elif op == "restore":
+        qs.update(trashed_at=None, restored=True)
+    elif op == "purge":
+        if d.get("confirmed") is not True:
+            raise ValueError("请确认彻底删除")
+        PaperKey.objects.filter(owner=user, paper__in=qs).update(paper=None)
         for p in qs:
             if p.file:
                 transaction.on_commit(lambda f=p.file: f.storage.delete(f.name))
@@ -418,7 +466,7 @@ def action_for(request, d, action):
                 enqueue(user, "sync", feed=f)
             if original_criteria != f.criteria:
                 for match in f.match_set.select_related("paper").filter(
-                    paper__inbox=True
+                    paper__in=Paper.unhandled(user)
                 ):
                     match.rating = "待确认"
                     match.reason = ""
@@ -433,7 +481,7 @@ def action_for(request, d, action):
         enqueue(user, "sync", feed=item(Feed))
     elif action == "retry":
         j = item(Job)
-        if j.state != "failed":
+        if j.state != "failed" or (j.paper_id and j.paper.trashed_at):
             raise ValueError("任务无法重试")
         enqueue(user, j.kind, j.paper, j.feed, fill_only=j.fill_only)
     else:
@@ -466,7 +514,7 @@ def api(request, action):
 def pdf(request, pk):
     if not request.user.is_authenticated:
         raise Http404
-    p = Paper.objects.filter(owner=request.user, id=pk).first()
+    p = Paper.objects.filter(owner=request.user, id=pk, trashed_at=None).first()
     if not p or not p.file or not p.file.storage.exists(p.file.name):
         raise Http404
     Paper.objects.filter(pk=pk).update(opened=timezone.now())

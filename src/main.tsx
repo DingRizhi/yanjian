@@ -48,6 +48,7 @@ import {
   type Run,
 } from "./core";
 import { Brand, Login, Editor, Modal } from "./forms";
+import { Trash } from "./Trash";
 import { Tools } from "./tools";
 import { VenueMetrics } from "./VenueMetrics";
 import { ReadingStatus, Rating, statusLabel } from "./Reading";
@@ -61,8 +62,9 @@ const library = [
   "未读文献",
   "最近阅读",
   "已下载",
+  "回收站",
 ];
-const navIcons = [Library, Inbox, Bookmark, BookOpen, Clock, FileText];
+const navIcons = [Library, Inbox, Bookmark, BookOpen, Clock, FileText, Trash2];
 const extras = [
   "文献检索",
   "订阅管理",
@@ -224,6 +226,7 @@ function Desk({
     return () => window.removeEventListener("keydown", key);
   }, []);
   const inbox = page === library[1],
+    trash = page === "回收站",
     tool = extras.includes(page),
     folder = s.folders.find((f) => "#" + f.id === page);
   const title = folder?.name || page;
@@ -376,12 +379,21 @@ function Desk({
     ? s.papers.find((x) => x.id === dialog.id)
     : undefined;
   async function action(op: string, value?: unknown, ids = selected) {
-    if (op === "delete" && !confirm("确定删除选中的文献及已保存的 PDF？"))
+    if (
+      op === "delete" &&
+      !confirm(
+        `将 ${ids.length} 篇文献移入回收站？可随时恢复，订阅会跳过这些论文。`,
+      )
+    )
       return false;
     const ok = await run(
       "bulk",
       { op, value, ids },
-      op in tasks || op === "download" ? "任务已加入队列" : undefined,
+      op === "delete"
+        ? "已移入回收站，可从左侧导航恢复"
+        : op in tasks || op === "download"
+          ? "任务已加入队列"
+          : undefined,
     );
     if (ok) {
       select([]);
@@ -648,7 +660,11 @@ function Desk({
                   >
                     <Icon />
                     {v}
-                    <small>{s.papers.filter((p) => inView(p, v)).length}</small>
+                    <small>
+                      {v === "回收站"
+                        ? s.trash.length
+                        : s.papers.filter((p) => inView(p, v)).length}
+                    </small>
                   </button>
                 );
               })}
@@ -728,7 +744,8 @@ function Desk({
         >
           <div className="heading">
             <h1>{title}</h1>
-            {!tool && (
+            {trash && <span>{s.trash.length} 篇</span>}
+            {!tool && !trash && (
               <>
                 <span>{filtered.length} 篇</span>
                 {hasFilters && (
@@ -746,7 +763,9 @@ function Desk({
               </>
             )}
           </div>
-          {tool ? (
+          {trash ? (
+            <Trash papers={s.trash} run={run} folderPath={folderPath} />
+          ) : tool ? (
             <Tools key={page} {...{ state: s, page, run, edit, toast, go }} />
           ) : (
             <>
@@ -914,7 +933,7 @@ function Desk({
                   </select>
                   <button
                     className="icon danger"
-                    title="删除"
+                    title="移入回收站"
                     onClick={() => action("delete")}
                   >
                     <Trash2 />
@@ -1075,7 +1094,7 @@ function Desk({
                 className="danger"
                 onClick={() => action("delete", null, [current.id])}
               >
-                删除文献
+                移入回收站
               </button>
             </div>
           </Modal>

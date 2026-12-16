@@ -190,7 +190,7 @@ class DeskTests(TestCase):
             **{
                 k: dict(provider=model.pk, prompt="")
                 for k in ["screen", "title", "summary", "translation"]
-            }
+            },
         )
 
         def reply(url, body, key):
@@ -540,3 +540,138 @@ class DeskTests(TestCase):
         provider.model = "wrong"
         with self.assertRaisesRegex(ValueError, "本地模型 ID"):
             chat(provider, "translate", "test")
+
+    @patch("desk.tasks.chat")
+    @patch("desk.tasks.search")
+    def test_ten_candidates_file_three_discard_seven(self, search, chat):
+        from .tasks import sync_feed
+        from .models import PaperKey
+
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        for kind in ("screen", "title"):
+            Binding.objects.create(owner=self.a, task=kind, provider=provider)
+        TranslationPreference.objects.create(owner=self.a, mode="all")
+        self.feed.sources = ["arXiv"]
+        self.feed.save()
+        rows = [
+            dict(
+                title=f"Model {i}",
+                doi=f"10.1234/ABC{i}",
+                url=f"https://arxiv.org/abs/2601.0000{i}v1",
+            )
+            for i in range(10)
+        ]
+        search.return_value = rows
+        self.assertIn("新增 10 篇", sync_feed(self.feed))
+        ids = list(Paper.objects.order_by("id").values_list("id", flat=True))
+        self.assertEqual(Job.objects.count(), 20)
+        chat.return_value = ('{"rating":"相关","reason":"研究统一模型"}', 1)
+        while process_one():
+            pass
+        self.assertEqual(chat.call_count, 20)
+        self.post("bulk", op="inbox", value=False, ids=ids[:3])
+        self.post("bulk", op="delete", ids=ids[3:])
+        state = self.post("state").json()
+        self.assertEqual((len(state["papers"]), len(state["trash"])), (3, 7))
+        self.assertTrue(all(not p["inbox"] for p in state["papers"]))
+        self.assertIn("跳过 10 篇", sync_feed(self.feed))
+        other = Feed.objects.create(
+            owner=self.a, name="other", criteria="other", sources=["OpenAlex"]
+        )
+        self.assertIn("新增 0 篇", sync_feed(other))
+        self.assertEqual(Match.objects.filter(feed=other).count(), 0)
+        self.assertEqual(
+            self.post("bulk", op="purge", ids=ids, confirmed=True).status_code, 200
+        )
+        self.assertEqual(Paper.objects.count(), 3)
+        self.assertEqual(PaperKey.objects.filter(paper=None).count(), 21)
+        self.assertIn("新增 0 篇", sync_feed(self.feed))
+        self.assertIn("新增 0 篇", sync_feed(other))
+        self.assertEqual(
+            accept(other, dict(title="Different", doi="https://doi.org/10.1234/abc4")),
+            0,
+        )
+        self.assertEqual(
+            accept(
+                other,
+                dict(title="Different", pdf="https://arxiv.org/pdf/2601.00005v2.pdf"),
+            ),
+            0,
+        )
+        self.assertEqual(accept(other, dict(title="MODEL — 6")), 0)
+        self.assertFalse(process_one())
+        self.assertEqual(chat.call_count, 20)
+        self.assertEqual(accept(Feed.objects.create(owner=self.b), rows[5]), 1)
+        self.assertEqual(self.post("paper", **rows[5]).status_code, 200)
+        self.assertEqual(Paper.objects.filter(owner=self.a, inbox=False).count(), 4)
+
+    def test_trash_restore_and_files(self):
+        from pathlib import Path
+
+        with TemporaryDirectory() as path, override_settings(MEDIA_ROOT=path):
+            p = Paper.objects.create(
+                owner=self.a,
+                uid="one",
+                title="Study",
+                score=5,
+                notes="Keep",
+                status="已读",
+            )
+            folder = Folder.objects.create(owner=self.a, name="Library")
+            p.folders.add(folder)
+            store_pdf(p, b"%PDF-1.4\n%%EOF")
+            p.refresh_from_db()
+            file = Path(p.file.path)
+            url = "/pdf/" + str(p.pk)
+
+            def bulk(op, **kwargs):
+                return self.post("bulk", op=op, ids=[p.pk], **kwargs).status_code
+
+            self.assertEqual(bulk("purge", confirmed=True), 400)
+            self.assertEqual(bulk("delete"), 200)
+            self.assertEqual(self.client.get(url).status_code, 404)
+            self.assertEqual(bulk("purge"), 400)
+            self.assertEqual(bulk("score", value=1), 400)
+            self.assertEqual(self.post("paper", title="Study").status_code, 400)
+            self.client.force_login(self.b)
+            self.assertFalse(self.post("state").json()["trash"])
+            self.assertEqual(bulk("restore"), 400)
+            self.assertEqual(bulk("purge", confirmed=True), 400)
+            self.client.force_login(self.a)
+            self.assertEqual(bulk("restore"), 200)
+            self.assertEqual(self.client.get(url).status_code, 200)
+            row = self.post("state").json()["papers"][0]
+            self.assertEqual(
+                (row["notes"], row["score"], row["folders"], row["status"]),
+                ("Keep", 5, [folder.pk], "已读"),
+            )
+            self.assertEqual(bulk("delete"), 200)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(bulk("purge", confirmed=True), 200)
+                self.assertTrue(file.exists())
+            self.assertFalse(file.exists())
+
+    @patch("desk.tasks.search")
+    def test_queued_screen_and_expiry_skip_trash(self, search):
+        from .tasks import sync_feed, expire_candidates
+        from django.utils import timezone
+        from datetime import timedelta
+
+        self.feed.filters = {"retention": 1}
+        self.feed.sources = ["PubMed"]
+        self.feed.save()
+        search.return_value = [self.data]
+        model = Provider.objects.create(owner=self.a, name="Mock")
+        Binding.objects.create(owner=self.a, task="screen", provider=model)
+        sync_feed(self.feed)
+        p = Paper.objects.get()
+        self.assertEqual(Job.objects.count(), 1)
+        self.post("bulk", op="delete", ids=[p.id])
+        sync_feed(self.feed)
+        self.assertFalse(Job.objects.exists())
+        expire_candidates(timezone.now() + timedelta(days=10))
+        self.assertEqual(self.post("bulk", op="restore", ids=[p.id]).status_code, 200)
+        sync_feed(self.feed)
+        expire_candidates(timezone.now() + timedelta(days=10))
+        self.assertTrue(Paper.objects.get().inbox)
+        self.assertFalse(Job.objects.exists())
