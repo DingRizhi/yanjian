@@ -20,6 +20,8 @@ export type Feed = {
 };
 export type Model = { id: number; name: string; url: string; model: string };
 export type Paper = {
+  venue?: { kind?: string; issns?: string[] };
+  metrics?: { impact_factor?: string; year?: number; ccf?: string };
   published?: boolean;
   ranks?: string[];
   id: number;
@@ -57,6 +59,7 @@ export type Job = {
   tokens: number;
 };
 export type State = {
+  auto_translate: "off" | "all" | "filtered";
   prompts: Record<string, string>;
   user: string;
   admin: boolean;

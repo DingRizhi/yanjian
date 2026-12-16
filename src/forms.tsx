@@ -261,6 +261,7 @@ export function Editor({
         if (kind === "paper") {
           const result = await api("paper", {
             ...Object.fromEntries(data),
+            venue: paper.venue,
             published:
               paper.published &&
               data.get("source") === paper.source &&

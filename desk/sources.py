@@ -4,7 +4,7 @@ import html
 import re
 from datetime import timedelta
 from django.utils import timezone
-from .ranking import grades
+from .ranking import publication_fields
 from urllib.parse import quote
 import requests
 from defusedxml import ElementTree as ET
@@ -117,8 +117,9 @@ def openalex(query, limit=10, since=None, published=False):
                 date=item.get("publication_date") or "",
                 doi=(item.get("doi") or "").removeprefix("https://doi.org/"),
                 source=name,
-                published=formal,
-                ranks=grades(name, venue.get("issn") or []) if formal else [],
+                **publication_fields(
+                    name, formal, venue.get("type"), venue.get("issn")
+                ),
                 url=place.get("landing_page_url") or item["id"],
                 pdf=(item.get("best_oa_location") or {}).get("pdf_url") or "",
             )
@@ -186,8 +187,7 @@ def pubmed(query, limit=10, since=None, published=False):
                 date=a.findtext(".//PubDate/Year", ""),
                 doi=entry.findtext(".//ArticleId[@IdType='doi']", ""),
                 source=name,
-                published=formal,
-                ranks=grades(name, ids) if formal else [],
+                **publication_fields(name, formal, "journal", ids),
                 url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
                 pdf=f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc}/pdf/" if pmc else "",
             )
@@ -223,8 +223,12 @@ def lookup(identifier):
         abstract=clean(m.get("abstract")),
         date="-".join(str(x).zfill(2) for x in m["published"]["date-parts"][0]),
         source=venue,
-        published=formal,
-        ranks=grades(venue, m.get("ISSN", [])) if formal else [],
+        **publication_fields(
+            venue,
+            formal,
+            "journal" if m.get("type") == "journal-article" else "conference",
+            m.get("ISSN"),
+        ),
         doi=doi,
         url="https://doi.org/" + doi,
         pdf=next(

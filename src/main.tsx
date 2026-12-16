@@ -49,6 +49,7 @@ import {
 } from "./core";
 import { Brand, Login, Editor, Modal } from "./forms";
 import { Tools } from "./tools";
+import { VenueMetrics } from "./VenueMetrics";
 import "./style.css";
 
 const library = [
@@ -129,9 +130,18 @@ function App() {
   }, [state?.user, state?.busy]);
   const run: Run = async (action, data = {}, msg) => {
     try {
-      await api(action, data);
+      const result = await api(action, data);
       await refresh();
-      if (msg) toast(msg);
+      if (action === "bulk" && result.queued !== undefined) {
+        const notes = [
+          result.queued && `已加入 ${result.queued} 项任务`,
+          result.active && `${result.active} 项已在队列中`,
+          result.filled && `${result.filled} 项已有内容`,
+          result.missing_abstract &&
+            `${result.missing_abstract} 项缺少原文摘要，已跳过`,
+        ];
+        toast(notes.filter(Boolean).join("，"));
+      } else if (msg) toast(msg);
       return true;
     } catch (e) {
       toast(errorText(e));
@@ -369,9 +379,12 @@ function Desk({
             </a>
             <p title={p.authors}>{p.authors}</p>
             <div className="chips">
-              {p.ranks?.map((r) => (
-                <span key={r}>{ranks[r]}</span>
-              ))}
+              <VenueMetrics paper={p} />
+              {p.ranks
+                ?.filter((r) => r !== "ccf")
+                .map((r) => (
+                  <span key={r}>{ranks[r]}</span>
+                ))}
               {p.folders.map((id) => (
                 <button key={id} onClick={() => go("#" + id)}>
                   {s.folders.find((f) => f.id === id)?.name}
@@ -408,6 +421,7 @@ function Desk({
           </div>
           <div className="source">
             <span>{p.source || "—"}</span>
+            <VenueMetrics paper={p} />
             <p>{p.date}</p>
           </div>
           <div className="commands">
@@ -747,6 +761,7 @@ function Desk({
                     {statuses.map((st) => (
                       <option key={st}>{st}</option>
                     ))}
+                    <option value="translate_all">一键全翻</option>
                     {Object.keys(tasks)
                       .slice(0, 3)
                       .map((t) => (
@@ -898,6 +913,12 @@ function Desk({
               </button>
               <button onClick={() => edit({ kind: "upload", id: current.id })}>
                 {current.saved ? "替换 PDF" : "上传 PDF"}
+              </button>
+              <button
+                className="translateAll"
+                onClick={() => action("translate_all", null, [current.id])}
+              >
+                一键全翻 <small>按模型配置补齐缺失内容</small>
               </button>
               {Object.keys(tasks)
                 .slice(0, 3)

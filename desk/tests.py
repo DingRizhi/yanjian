@@ -5,7 +5,16 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
-from .models import Binding, Feed, Folder, Job, Match, Paper, Provider
+from .models import (
+    Binding,
+    Feed,
+    Folder,
+    Job,
+    Match,
+    Paper,
+    Provider,
+    TranslationPreference,
+)
 from .network import cipher
 from .tasks import accept, process_one, store_pdf
 
@@ -124,6 +133,7 @@ class DeskTests(TestCase):
 
     @patch("desk.network.request")
     def test_model_workflow(self, request):
+        TranslationPreference.objects.create(owner=self.a, mode="filtered")
         self.post(
             "model",
             name="Example",
@@ -219,3 +229,227 @@ class DeskTests(TestCase):
         self.assertEqual(paper.folders.count(), 2)
         self.assertTrue(self.post("paper", **self.data).json()["duplicate"])
         self.assertEqual(Paper.objects.count(), 1)
+
+    @patch("desk.tasks.chat", return_value=("测试译文", 1))
+    def test_translate_all(self, chat):
+        one = Paper.objects.create(
+            owner=self.a, uid="one", title="Study", abstract="Summary", zh="已有标题"
+        )
+        two = Paper.objects.create(owner=self.a, uid="two", title="No abstract")
+        other = Paper.objects.create(owner=self.b, uid="other", title="Private")
+        args = dict(op="translate_all", ids=[one.pk, two.pk, other.pk])
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        Binding.objects.create(owner=self.a, task="screen", provider=provider)
+        self.assertEqual(self.post("bulk", **args).status_code, 400)
+        for task in ("title", "translation", "summary"):
+            Binding.objects.create(owner=self.a, task=task, provider=provider)
+        self.assertEqual(
+            self.post("bulk", **args).json(),
+            dict(queued=3, active=0, missing_abstract=2, filled=1),
+        )
+        self.assertEqual(self.post("bulk", **args).json()["active"], 3)
+        self.assertEqual(Job.objects.count(), 3)
+        self.assertFalse(Job.objects.filter(paper=other).exists())
+        Paper.objects.filter(pk=one.pk).update(summary="手动补充")
+        for _ in range(3):
+            self.assertTrue(process_one())
+        self.assertEqual(chat.call_count, 2)
+        one.refresh_from_db()
+        two.refresh_from_db()
+        self.assertEqual(
+            (one.zh, one.summary, one.translation, two.zh),
+            ("已有标题", "手动补充", "测试译文", "测试译文"),
+        )
+        self.assertEqual(self.post("bulk", **args).json()["queued"], 0)
+        self.assertFalse(process_one())
+        self.post("bulk", op="title", ids=[one.pk])
+        self.assertTrue(process_one())
+        one.refresh_from_db()
+        self.assertEqual(one.zh, "测试译文")
+
+    def test_partial_translation_bindings(self):
+        paper = Paper.objects.create(
+            owner=self.a, uid="one", title="Study", abstract="Summary"
+        )
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        Binding.objects.create(owner=self.a, task="summary", provider=provider)
+        self.assertEqual(
+            self.post("bulk", op="translate_all", ids=[paper.pk]).json()["queued"], 1
+        )
+        self.assertEqual(Job.objects.get().kind, "summary")
+
+    def test_venue_metrics(self):
+        from .ranking import catalog, publication_info
+        from pathlib import Path
+
+        catalog.cache_clear()
+        self.addCleanup(catalog.cache_clear)
+        with TemporaryDirectory() as path, override_settings(DATA=Path(path)):
+            (Path(path) / "CCF2026.csv").write_text(
+                "Journal,CCF推荐类型,CCF推荐类别（国际学术刊物/会议）\n"
+                "Journal A,A类,刊物\nJournal B,B类,刊物\nJournal C,C类,刊物\nVision Forum,B类,会议\n"
+            )
+            (Path(path) / "JCR2025.csv").write_text(
+                "Journal,ISSN,EISSN,Web of Science,IF(2025),IF Quartile(2025)_1\n"
+                "Journal A,1234-567X,,SCIE,12.3,Q1\nJournal B,4321-5678,,SSCI,2.3,Q2\n"
+                "Journal C,,,SCIE,N/A,Q3\nJournal D,,,SCIE,<0.1,Q4\n"
+            )
+            self.assertEqual(
+                publication_info("Journal B", {}),
+                ([], dict(impact_factor="2.3", year=2025, ccf="B")),
+            )
+            self.assertEqual(publication_info("Journal C", {}), ([], dict(ccf="C")))
+            self.assertEqual(
+                publication_info("Journal D", {})[1]["impact_factor"], "<0.1"
+            )
+            self.assertEqual(
+                publication_info(
+                    "Proceedings of the Vision Forum", {"kind": "conference"}
+                ),
+                ([], dict(ccf="B")),
+            )
+            self.assertEqual(publication_info("Vision Forum Workshops", {}), ([], {}))
+            self.assertEqual(
+                publication_info("Journal A", {"kind": "conference"}), ([], {})
+            )
+            p = Paper.objects.create(
+                owner=self.a,
+                uid="old",
+                title="Archived",
+                source="Journal A",
+                published=True,
+            )
+            self.assertEqual(
+                self.post("state").json()["papers"][0]["metrics"],
+                dict(impact_factor="12.3", year=2025, ccf="A"),
+            )
+            self.post(
+                "paper",
+                title="Abbreviated",
+                source="J. A.",
+                venue=dict(kind="journal", issns=["1234-567x"]),
+                published=True,
+            )
+            item = self.post("state").json()["papers"][0]
+            self.assertEqual(item["ranks"], ["ccf", "jcr"])
+            self.assertEqual(item["metrics"]["impact_factor"], "12.3")
+            self.post("paper", id=item["id"], title=item["title"], source="Journal B")
+            self.assertEqual(self.post("state").json()["papers"][0]["metrics"], {})
+            self.assertEqual(Paper.objects.get(pk=item["id"]).venue, {})
+            self.post("paper", title="Preprint", source="Journal A")
+            self.assertEqual(self.post("state").json()["papers"][0]["metrics"], {})
+
+    @patch("desk.tasks.chat", return_value=('{"rating":"低相关","reason":"不相关"}', 1))
+    def test_subscription_translation_modes(self, chat):
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        mapping = {
+            task: dict(provider=provider.pk, prompt="")
+            for task in ["title", "translation", "summary", "screen"]
+        }
+        self.assertEqual(self.post("state").json()["auto_translate"], "off")
+        self.assertEqual(
+            self.post("bindings", auto_translate="invalid", **mapping).status_code, 400
+        )
+        self.assertFalse(Binding.objects.exists())
+        self.post("bindings", auto_translate="off", **mapping)
+        accept(self.feed, dict(title="manual", abstract="test"))
+        self.assertEqual(Job.objects.get().kind, "screen")
+        process_one()
+        self.assertFalse(process_one())
+        self.post("bindings", auto_translate="filtered", **mapping)
+        accept(self.feed, dict(title="filtered", abstract="test"))
+        process_one()
+        self.assertFalse(process_one())
+        self.assertEqual(chat.call_count, 2)
+        self.post("bindings", auto_translate="all", **mapping)
+        self.assertEqual(self.post("state").json()["auto_translate"], "all")
+        self.assertEqual(accept(self.feed, self.data), 1)
+        self.assertEqual(accept(self.feed, self.data), 0)
+        self.assertCountEqual(
+            Job.objects.filter(state="queued").values_list("kind", flat=True),
+            mapping.keys(),
+        )
+        self.client.force_login(self.b)
+        self.assertEqual(self.post("state").json()["auto_translate"], "off")
+        self.assertFalse(self.post("state").json()["jobs"])
+
+    def test_unscreened_feed_translation(self):
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        Binding.objects.create(owner=self.a, task="title", provider=provider)
+        self.feed.criteria = ""
+        accept(self.feed, dict(title="off"))
+        self.assertEqual(Job.objects.count(), 0)
+        TranslationPreference.objects.create(owner=self.a, mode="filtered")
+        accept(self.feed, dict(title="new"))
+        self.assertEqual(Job.objects.get().paper.title, "new")
+
+    def test_invite_quota_history_and_isolation(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from .models import Invite
+        from django.test import Client
+
+        codes = [self.post("invite").json()["code"] for _ in range(3)]
+        self.assertEqual(self.post("invite").status_code, 400)
+        self.assertEqual(self.post("invites").json()["limit"], 3)
+        self.assertEqual(
+            {i["code"] for i in self.post("invites").json()["invites"]}, set(codes)
+        )
+        self.assertFalse(Invite.objects.filter(encrypted_code__in=codes).exists())
+        self.assertNotIn(codes[0], self.post("state").content.decode())
+        self.client.force_login(self.b)
+        self.assertEqual(self.post("invites").json()["invites"], [])
+        self.assertEqual(self.post("invite").status_code, 200)
+
+        def register(name, code):
+            return Client().post(
+                "/api/register",
+                dict(username=name, password="securesample111", code=code),
+                content_type="application/json",
+            )
+
+        self.assertEqual(register("new_user", codes[0]).status_code, 200)
+        self.assertFalse(User.objects.get(username="new_user").is_staff)
+        self.assertEqual(register("reuse", codes[0]).status_code, 400)
+        self.client.force_login(self.a)
+        history = self.post("invites").json()["invites"]
+        self.assertEqual(len(history), 3)
+        self.assertEqual(
+            (history[-1]["status"], history[-1]["username"], history[-1]["code"]),
+            ("used", "new_user", ""),
+        )
+        self.assertEqual(self.post("invite").status_code, 200)
+        self.assertEqual(self.post("invite").status_code, 400)
+        Invite.objects.filter(pk=history[0]["id"]).update(
+            expires=timezone.now() - timedelta(hours=1)
+        )
+        self.assertEqual(register("expired", codes[2]).status_code, 400)
+        self.assertEqual(self.post("invite").status_code, 200)
+        rows = self.post("invites").json()["invites"]
+        self.assertEqual(sum(i["status"] == "active" for i in rows), 3)
+        self.assertTrue(any(i["status"] == "expired" and not i["code"] for i in rows))
+        self.assertEqual(len(rows), 5)
+
+    @override_settings(
+        LOCAL_MODEL_URL="http://127.0.0.1:11439/v1", LOCAL_OLLAMA_MODEL="qwen3.5:27b"
+    )
+    def test_ollama_binding(self):
+        from .network import chat
+
+        provider = Provider(
+            owner=self.a, model="qwen3.5:27b", url="http://127.0.0.1:11439/v1"
+        )
+        with patch(
+            "desk.network.request",
+            return_value=json.dumps(
+                dict(message=dict(content="译文"), prompt_eval_count=4, eval_count=2)
+            ),
+        ) as request:
+            self.assertEqual(chat(provider, "translate", "test"), ("译文", 6))
+            url, body = request.call_args.args
+            self.assertEqual(url, "http://127.0.0.1:11439/api/chat")
+            self.assertFalse(body["think"])
+            self.assertFalse(body["stream"])
+        provider.model = "wrong"
+        with self.assertRaisesRegex(ValueError, "本地模型 ID"):
+            chat(provider, "translate", "test")

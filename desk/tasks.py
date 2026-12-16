@@ -5,7 +5,15 @@ from datetime import timedelta
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.utils import timezone
-from .models import Job, Match, Paper, Binding, Feed, ExpiredMatch
+from .models import (
+    Job,
+    Match,
+    Paper,
+    Binding,
+    Feed,
+    ExpiredMatch,
+    TranslationPreference,
+)
 from .network import chat, request, MAX_PDF
 from .sources import search
 from django.db.models import Case, When, Value
@@ -42,24 +50,41 @@ def find_paper(user, data):
 
 
 @transaction.atomic
-def enqueue(user, kind, paper=None, feed=None):
+def enqueue(user, kind, paper=None, feed=None, *, fill_only=False):
     attrs = dict(owner=user, kind=kind, paper=paper, feed=feed)
     active = ["queued", "running"]
     if kind == "screen" and Job.objects.filter(**attrs, state="running").exists():
         active = ["queued"]
-    current = Job.objects.filter(**attrs, state__in=active).first()
-    return current or Job.objects.create(**attrs)
+    if Job.objects.filter(**attrs, state__in=active).exists():
+        return False
+    Job.objects.create(**attrs, fill_only=fill_only)
+    return True
 
 
-def enrich(paper):
-    bindings = Binding.objects.filter(owner=paper.owner).values_list("task", flat=True)
-    for task in bindings:
-        if (
-            task in FIELDS
-            and not getattr(paper, FIELDS[task])
-            and (paper.abstract or task == "title")
-        ):
-            enqueue(paper.owner, task, paper)
+def translation_tasks(user):
+    return set(
+        Binding.objects.filter(owner=user, task__in=FIELDS).values_list(
+            "task", flat=True
+        )
+    )
+
+
+def enrich(paper, bindings=None):
+    if bindings is None:
+        bindings = translation_tasks(paper.owner)
+    counts = {"queued": 0, "active": 0, "missing_abstract": 0, "filled": 0}
+    for task, field in FIELDS.items():
+        if task not in bindings:
+            continue
+        if getattr(paper, field).strip():
+            counts["filled"] += 1
+        elif task != "title" and not paper.abstract.strip():
+            counts["missing_abstract"] += 1
+        elif enqueue(paper.owner, task, paper, fill_only=True):
+            counts["queued"] += 1
+        else:
+            counts["active"] += 1
+    return counts
 
 
 def validate_pdf(data):
@@ -97,10 +122,19 @@ def accept(feed, data):
     else:
         fields = []
         if data.get("published") and not paper.published:
-            for key in ("published", "ranks", "source", "date", "url"):
+            for key in ("published", "ranks", "source", "date", "url", "venue"):
                 if data.get(key):
                     setattr(paper, key, data[key])
                     fields.append(key)
+        elif (
+            data.get("published")
+            and data.get("venue")
+            and paper.source == data.get("source")
+            and not paper.venue.get("issns")
+        ):
+            if not paper.venue or data["venue"].get("issns"):
+                paper.venue = data["venue"]
+                fields.append("venue")
         for key in ("abstract", "pdf", "doi", "authors", "url"):
             if not getattr(paper, key) and data.get(key):
                 setattr(paper, key, data[key])
@@ -109,13 +143,14 @@ def accept(feed, data):
             paper.save(update_fields=fields)
     _, created = Match.objects.get_or_create(feed=feed, paper=paper)
     if created:
+        mode = TranslationPreference.for_user(feed.owner)
+        if mode == "all" or (mode == "filtered" and not feed.criteria):
+            enrich(paper)
         if (
             feed.criteria
             and Binding.objects.filter(owner=feed.owner, task="screen").exists()
         ):
             enqueue(feed.owner, "screen", paper, feed)
-        elif not feed.criteria:
-            enrich(paper)
     return int(created)
 
 
@@ -154,6 +189,8 @@ def run(job):
     if job.kind == "sync":
         return sync_feed(job.feed)
     p = job.paper
+    if job.fill_only and job.kind in FIELDS and getattr(p, FIELDS[job.kind]).strip():
+        return "已有内容，已跳过"
     if job.kind == "download":
         if not p.file:
             store_pdf(p, request(p.pdf))
@@ -192,7 +229,10 @@ def run(job):
             paper=p, feed=job.feed, feed__criteria=job.feed.criteria
         ).update(rating=rating, reason=verdict["reason"][:500]):
             return "订阅条件已更改"
-        if rating != "低相关":
+        if (
+            rating != "低相关"
+            and TranslationPreference.for_user(job.owner) == "filtered"
+        ):
             enrich(p)
         return rating
     field = FIELDS[job.kind]

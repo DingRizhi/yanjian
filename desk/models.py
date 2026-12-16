@@ -11,6 +11,16 @@ class Owned(models.Model):
 
 
 class Invite(models.Model):
+    issuer = models.ForeignKey(
+        User, null=True, related_name="issued_invites", on_delete=models.CASCADE
+    )
+    used_by = models.ForeignKey(
+        User, null=True, related_name="+", on_delete=models.SET_NULL
+    )
+    created = models.DateTimeField(default=timezone.now)
+    used_at = models.DateTimeField(null=True)
+    encrypted_code = models.TextField(blank=True)
+    suffix = models.CharField(max_length=4, blank=True)
     digest = models.CharField(max_length=64, unique=True)
     expires = models.DateTimeField()
     admin = models.BooleanField(default=False)
@@ -37,6 +47,26 @@ class Binding(Owned):
         unique_together = ("owner", "task")
 
 
+class TranslationPreference(models.Model):
+    owner = models.OneToOneField(User, on_delete=models.CASCADE)
+    mode = models.CharField(
+        max_length=12,
+        default="off",
+        choices=[
+            ("off", "关闭"),
+            ("all", "检索后立即翻译"),
+            ("filtered", "筛选后翻译"),
+        ],
+    )
+
+    @classmethod
+    def for_user(cls, user):
+        return (
+            cls.objects.filter(owner=user).values_list("mode", flat=True).first()
+            or "off"
+        )
+
+
 class Feed(Owned):
     name = models.CharField(max_length=100)
     query = models.TextField()
@@ -59,6 +89,7 @@ class Paper(Owned):
     summary = models.CharField(max_length=100, blank=True)
     source = models.TextField(blank=True)
     published = models.BooleanField(default=False)
+    venue = models.JSONField(default=dict, blank=True)
     ranks = models.JSONField(default=list)
     date = models.CharField(max_length=20, blank=True)
     doi = models.TextField(blank=True)
@@ -98,6 +129,7 @@ class ExpiredMatch(models.Model):
 
 class Job(Owned):
     kind = models.CharField(max_length=24)
+    fill_only = models.BooleanField(default=False)
     paper = models.ForeignKey(Paper, null=True, on_delete=models.CASCADE)
     feed = models.ForeignKey(Feed, null=True, on_delete=models.CASCADE)
     state = models.CharField(max_length=12, default="queued", db_index=True)

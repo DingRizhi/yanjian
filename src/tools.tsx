@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Invites } from "./Invites";
 import { Advanced } from "./advanced";
+import { VenueMetrics } from "./VenueMetrics";
 import {
   Plus,
   Play,
@@ -49,6 +51,7 @@ const instructions: Record<string, [string, string]> = {
   ],
 };
 function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
+  const [mode, setMode] = useState<string>(state.auto_translate);
   const [draft, setDraft] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       state.bindings.map((b) => [b.task, String(b.provider_id)]),
@@ -67,15 +70,19 @@ function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
             { provider: data.get(k), prompt: data.get(k + "Prompt") },
           ]),
         );
-        await run("bindings", mapping, "任务配置已保存");
+        await run(
+          "bindings",
+          { ...mapping, auto_translate: mode },
+          "任务配置已保存",
+        );
       }}
     >
-      <h3>选择哪些任务自动使用 AI</h3>
+      <h3>任务分配</h3>
       <p className="hint">
         {state.models.length
           ? "先测试上方连接，选择模型后点击「保存任务配置」。关闭的任务不会自动调用。"
           : "先添加一个模型并测试连接，再为下面的任务选择模型。"}{" "}
-        已有文献可在列表中勾选后手动处理。
+        已有文献可在列表中勾选后使用「一键全翻」。
       </p>
       {!!state.models.length && (
         <div className="row quick-fill">
@@ -102,6 +109,33 @@ function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
           </button>
         </div>
       )}
+      <div className="binding autoTranslate">
+        <div>
+          <b>订阅检索后自动翻译</b>
+          <p>
+            {mode === "all"
+              ? "每篇新候选进入收件箱后立即排队，包括低相关论文。无需等待 AI 筛选。"
+              : mode === "filtered"
+                ? "有筛选要求时，等 AI 筛选成功后跳过低相关论文。未设筛选要求时直接翻译。"
+                : "新候选只按订阅要求筛选，翻译由你手动发起。"}
+          </p>
+          <p>
+            {mode !== "off" &&
+              (["title", "summary", "translation"].some((t) => draft[t])
+                ? "只补齐下方已配置的任务，不覆盖已有内容。没有原文摘要时仅翻译标题。"
+                : "请在下方至少为一项翻译或速览任务选择模型。")}
+          </p>
+        </div>
+        <select
+          aria-label="订阅检索后自动翻译"
+          value={mode}
+          onChange={(e) => setMode(e.target.value)}
+        >
+          <option value="off">关闭，手动翻译</option>
+          <option value="all">立即翻译全部新候选</option>
+          <option value="filtered">筛选后翻译，跳过低相关</option>
+        </select>
+      </div>
       {Object.entries(tasks).map(([task, name]) => {
         const b = state.bindings.find((b) => b.task === task);
         return (
@@ -149,8 +183,7 @@ function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
   );
 }
 export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
-  const [code, setCode] = useState(""),
-    [results, setResults] = useState<Paper[] | null>(null),
+  const [results, setResults] = useState<Paper[] | null>(null),
     [pending, setPending] = useState(false);
   const jobs = state.jobs.filter((j) =>
     page === "下载管理" ? j.kind === "download" : j.kind !== "download",
@@ -166,31 +199,7 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
           </div>
           <button onClick={() => edit({ kind: "password" })}>修改密码</button>
         </div>
-        {state.admin && (
-          <>
-            <h3>邀请新用户</h3>
-            <p>邀请码仅限使用一次，7 天内有效。</p>
-            <button
-              onClick={async () => {
-                try {
-                  setCode((await api("invite")).code);
-                } catch (e) {
-                  toast(errorText(e));
-                }
-              }}
-            >
-              生成邀请码
-            </button>
-            {code && (
-              <input
-                aria-label="邀请码"
-                readOnly
-                value={code}
-                onFocus={(e) => e.target.select()}
-              />
-            )}
-          </>
-        )}
+        <Invites toast={toast} />
         <button className="danger" onClick={() => run("logout")}>
           退出登录
         </button>
@@ -392,8 +401,11 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                 </a>
                 <p>
                   {p.source} · {p.date}
-                  {p.ranks?.map((r) => " · " + ranks[r])}
+                  {p.ranks
+                    ?.filter((r) => r !== "ccf")
+                    .map((r) => " · " + ranks[r])}
                 </p>
+                <VenueMetrics paper={p} />
                 <details>
                   <summary>查看摘要</summary>
                   {p.abstract || "暂无原文摘要"}

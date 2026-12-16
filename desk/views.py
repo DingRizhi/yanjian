@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from hashlib import sha256
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
@@ -13,16 +14,26 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
-from .management.commands.invite import issue
-from .models import Folder, Paper, Feed, Job, Provider, Invite, Binding
+from .management.commands.invite import issue, history
+from .models import (
+    Folder,
+    Paper,
+    Feed,
+    Job,
+    Provider,
+    Invite,
+    Binding,
+    TranslationPreference,
+)
 from .network import cipher, chat, MAX_PDF
 from .sources import lookup, SOURCES, search
-from .ranking import options, grades
+from .ranking import options, publication_fields, publication_info
 from .tasks import (
     PROMPTS,
     FIELDS,
     enqueue,
     enrich,
+    translation_tasks,
     find_paper,
     uid,
     store_pdf,
@@ -68,10 +79,15 @@ def sign_in(request, d, action):
     name = required(d, "username")
     if action == "register":
         with transaction.atomic():
-            invite = Invite.objects.filter(
-                digest=sha256(required(d, "code").encode()).hexdigest(),
-                expires__gt=timezone.now(),
-            ).first()
+            invite = (
+                Invite.objects.select_for_update()
+                .filter(
+                    digest=sha256(required(d, "code").encode()).hexdigest(),
+                    used_at__isnull=True,
+                    expires__gt=timezone.now(),
+                )
+                .first()
+            )
             if not invite or (
                 invite.admin and User.objects.filter(is_staff=True).exists()
             ):
@@ -80,7 +96,10 @@ def sign_in(request, d, action):
             user = User.objects.create_user(
                 name, password=password(d), is_staff=invite.admin
             )
-            invite.delete()
+            invite.used_at = timezone.now()
+            invite.used_by = user
+            invite.encrypted_code = ""
+            invite.save(update_fields=["used_at", "used_by", "encrypted_code"])
     else:
         user = authenticate(request, username=name, password=d["password"])
         if not user:
@@ -113,6 +132,7 @@ def snapshot(user):
             ]
         }
         item.update(
+            metrics=publication_info(p.source, p.venue)[1] if p.published else {},
             saved=bool(p.file),
             folders=[f.pk for f in p.folders.all()],
             matches=[
@@ -132,6 +152,7 @@ def snapshot(user):
         feed["sync_state"] = active.get(feed["id"])
     return dict(
         user=user.username,
+        auto_translate=TranslationPreference.for_user(user),
         admin=user.is_staff,
         prompts=PROMPTS,
         papers=papers,
@@ -171,6 +192,7 @@ def edit_paper(user, d):
         if p.source != data["source"] or p.doi != data["doi"]:
             p.published = False
             p.ranks = []
+            p.venue = {}
         for k, v in data.items():
             setattr(p, k, v)
         p.uid = uid(data)
@@ -182,11 +204,13 @@ def edit_paper(user, d):
             p.save(update_fields=["inbox"])
             return {"id": p.pk, "duplicate": True}
         formal = d.get("published") is True
+        venue = d.get("venue") if isinstance(d.get("venue"), dict) else {}
         p = Paper.objects.create(
             owner=user,
             uid=uid(data),
-            published=formal,
-            ranks=grades(data["source"]) if formal else [],
+            **publication_fields(
+                data["source"], formal, venue.get("kind"), venue.get("issns")
+            ),
             **data
         )
         enrich(p)
@@ -217,6 +241,16 @@ def bulk(user, d):
                 p.folders.remove(folder)
         if op == "add":
             qs.update(inbox=False)
+    elif op == "translate_all":
+        bindings = translation_tasks(user)
+        if not bindings:
+            raise ValueError(
+                "请先到「模型管理 → 任务分配」为标题翻译、中文速览或摘要翻译选择模型并保存"
+            )
+        counts = Counter()
+        for p in qs.select_related("owner"):
+            counts.update(enrich(p, bindings))
+        return dict(counts)
     elif op in [*FIELDS, "download"]:
         if op in FIELDS and not Binding.objects.filter(owner=user, task=op).exists():
             raise ValueError("请先在模型管理中为该任务选择模型")
@@ -254,16 +288,25 @@ def action_for(request, d, action):
         user.set_password(password(d))
         user.save()
         update_session_auth_hash(request, user)
-    elif action == "invite" and user.is_staff:
-        return {"code": issue()}
+    elif action == "invite":
+        code = issue(issuer=user)
+        return {"code": code, **history(user)}
+    elif action == "invites":
+        return history(user)
     elif action == "lookup":
         return lookup(required(d, "identifier"))
     elif action == "search":
-        return {"results": search(d["source"], required(d, "query"), options(d))}
+        results = search(d["source"], required(d, "query"), options(d))
+        for row in results:
+            if row.get("published"):
+                row["metrics"] = publication_info(
+                    row.get("source", ""), row.get("venue", {})
+                )[1]
+        return {"results": results}
     elif action == "paper":
         return edit_paper(user, d)
     elif action == "bulk":
-        bulk(user, d)
+        return bulk(user, d) or {}
     elif action == "upload":
         p = item(Paper)
         store_pdf(p, request.FILES["file"].read(MAX_PDF + 1))
@@ -309,6 +352,13 @@ def action_for(request, d, action):
         chat(item(Provider), "Reply with OK.", "ping")
     elif action == "bindings":
         with transaction.atomic():
+            if "auto_translate" in d:
+                mode = d["auto_translate"]
+                if mode not in ("off", "all", "filtered"):
+                    raise ValueError("请选择订阅自动翻译方式")
+                TranslationPreference.objects.update_or_create(
+                    owner=user, defaults={"mode": mode}
+                )
             for task in PROMPTS:
                 b = d[task]
                 if not b.get("provider"):
@@ -372,7 +422,7 @@ def action_for(request, d, action):
         j = item(Job)
         if j.state != "failed":
             raise ValueError("任务无法重试")
-        enqueue(user, j.kind, j.paper, j.feed)
+        enqueue(user, j.kind, j.paper, j.feed, fill_only=j.fill_only)
     else:
         raise ValueError("不支持此操作")
     return {}

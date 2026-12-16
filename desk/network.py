@@ -40,8 +40,20 @@ def send(url, payload, key, redirects):
     local = (
         payload is not None
         and settings.LOCAL_MODEL_URL
-        and url == settings.LOCAL_MODEL_URL + "/chat/completions"
+        and (
+            url == settings.LOCAL_MODEL_URL + "/chat/completions"
+            or (
+                settings.LOCAL_OLLAMA_MODEL
+                and url == settings.LOCAL_MODEL_URL.removesuffix("/v1") + "/api/chat"
+            )
+        )
     )
+    if (
+        local
+        and settings.LOCAL_OLLAMA_MODEL
+        and payload.get("model") != settings.LOCAL_OLLAMA_MODEL
+    ):
+        raise ValueError("请使用管理员配置的本地模型 ID")
     if (
         not host
         or parts.username
@@ -141,12 +153,30 @@ def chat(provider, instruction, content):
             {"role": "user", "content": content},
         ],
     }
-    data = request(provider.url + "/chat/completions", body, key)
+    ollama = bool(
+        settings.LOCAL_OLLAMA_MODEL
+        and settings.LOCAL_MODEL_URL
+        and provider.url == settings.LOCAL_MODEL_URL
+    )
+    if ollama:
+        body.update(stream=False, think=False, options={"temperature": 0.2})
+        data = request(provider.url.removesuffix("/v1") + "/api/chat", body)
+    else:
+        data = request(provider.url + "/chat/completions", body, key)
     try:
         result = json.loads(data)
+        if ollama:
+            output = result["message"]["content"].strip()
+            if not output or result.get("done_reason") == "length":
+                raise ValueError
+            return output, int(result.get("prompt_eval_count", 0)) + int(
+                result.get("eval_count", 0)
+            )
         output = result["choices"][0]["message"]["content"].strip()
         if not output:
             raise KeyError
         return output, int((result.get("usage") or {}).get("total_tokens", 0))
     except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+        if ollama:
+            raise ValueError("本地模型未返回完整文本，请检查模型与上下文长度") from None
         raise ValueError("模型需返回 OpenAI Chat Completions 兼容的文本响应") from None

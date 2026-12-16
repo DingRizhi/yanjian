@@ -600,6 +600,45 @@ article.selected {
 }
 .source {
   font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.venueMetrics {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+.venueMetrics > span {
+  display: inline-block;
+  padding: 2px 6px;
+  background: var(--tint);
+  color: var(--green);
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.venueMetrics small {
+  font-size: 10px;
+  opacity: 0.85;
+}
+.chips > .venueMetrics {
+  display: none;
+  padding: 0;
+  background: transparent;
+}
+.noSource .chips > .venueMetrics {
+  display: flex;
+}
+@media (min-width: 621px) and (max-width: 1100px) {
+  .chips > .venueMetrics {
+    display: flex;
+  }
+}
+.translateAll small {
+  color: var(--dim);
+  font-weight: 400;
+  margin-left: auto;
 }
 .commands .row {
   gap: 2px;
@@ -796,6 +835,12 @@ summary {
 .binding label {
   margin-top: 10px;
 }
+.binding.autoTranslate {
+  padding: 16px 0;
+}
+.autoTranslate b {
+  color: var(--green);
+}
 .binding details {
   grid-column: 1/-1;
 }
@@ -970,8 +1015,8 @@ summary {
     color: var(--dim);
   }
   .source p {
-    display: inline;
-    margin-left: 6px;
+    display: block;
+    margin-top: 4px;
   }
   .abstract {
     margin: 0 0 10px;
@@ -1001,5 +1046,57 @@ summary {
   }
   .toast {
     width: max-content;
+  }
+}
+.inviteHistory > .row {
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.inviteHistory h4 {
+  margin: 22px 0 4px;
+  font-size: 14px;
+}
+.inviteItem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  padding: 14px 0;
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.inviteItem input {
+  max-width: 340px;
+  min-width: 0;
+  font:
+    13px ui-monospace,
+    monospace;
+}
+.inviteItem button {
+  flex-shrink: 0;
+}
+.inviteItem p {
+  overflow-wrap: anywhere;
+}
+.inviteState {
+  font-size: 12px;
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: var(--rail);
+  color: var(--dim);
+}
+.inviteState.active {
+  color: var(--green);
+  background: var(--tint);
+}
+.inviteState.expired {
+  opacity: 0.8;
+}
+@media (max-width: 620px) {
+  .inviteItem {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .inviteState {
+    justify-self: start;
   }
 }
