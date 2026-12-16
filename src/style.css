@@ -1064,6 +1064,29 @@ summary {
   gap: 14px;
   border-bottom: 1px solid var(--line);
 }
+.inviteValue code {
+  font:
+    500 14px/1.6 ui-monospace,
+    "SFMono-Regular",
+    Consolas,
+    monospace;
+  user-select: all;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.inviteItem .inviteDates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 18px;
+  font-variant-numeric: tabular-nums;
+}
+.inviteItem .link {
+  font-size: 13px;
+}
+.legacyInvite form {
+  margin-top: 8px;
+  flex-direction: row;
+}
 .inviteItem input {
   max-width: 340px;
   min-width: 0;

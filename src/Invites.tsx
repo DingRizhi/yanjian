@@ -28,6 +28,7 @@ export function Invites({ toast }: { toast: (s: string) => void }) {
   const [pending, setPending] = useState(false);
   const [error, fail] = useState("");
   const [size, show] = useState(10);
+  const [restoring, setRestoring] = useState<number | null>(null);
   const seq = useRef(0);
   async function refresh(create = false) {
     const id = ++seq.current;
@@ -63,14 +64,52 @@ export function Invites({ toast }: { toast: (s: string) => void }) {
   const active =
     history?.invites.filter((i) => i.status === "active").length || 0;
   const reached = history && active >= history.limit;
-  async function copy(code: string, input: HTMLInputElement) {
-    input.focus();
-    input.select();
+  async function resolveLegacy(id: number, code?: string) {
+    const replace = code === undefined;
+    if (
+      replace &&
+      !confirm(
+        "确认换新邀请码？已发出的原码将立即失效，到期时间和剩余额度保持不变。",
+      )
+    )
+      return;
+    ++seq.current;
+    setPending(true);
+    try {
+      const result = await api(replace ? "invite-replace" : "invite-restore", {
+        id,
+        code,
+        confirmed: replace,
+      });
+      ++seq.current;
+      update(result);
+      setRestoring(null);
+      fail("");
+      toast(replace ? "已换新，原码已失效" : "原码核对成功，已补录");
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  async function copy(code: string, node: HTMLElement) {
+    const selectCode = () => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    };
     try {
       if (navigator.clipboard) await navigator.clipboard.writeText(code);
-      else if (!document.execCommand("copy")) throw new Error();
+      else {
+        selectCode();
+        if (!document.execCommand("copy")) throw new Error();
+        window.getSelection()?.removeAllRanges();
+      }
       toast("邀请码已复制");
     } catch {
+      selectCode();
       toast("已选中邀请码，请手动复制");
     }
   }
@@ -115,37 +154,83 @@ export function Invites({ toast }: { toast: (s: string) => void }) {
           </span>
           <div>
             {i.code ? (
-              <div className="row">
-                <input
-                  readOnly
-                  aria-label="邀请码"
-                  value={i.code}
-                  onFocus={(e) => e.target.select()}
-                />
-                <button
-                  onClick={(e) =>
-                    copy(
-                      i.code,
-                      e.currentTarget
-                        .previousElementSibling as HTMLInputElement,
-                    )
-                  }
-                >
-                  <Copy />
-                  复制
-                </button>
+              <div className="row inviteValue">
+                <code aria-label="邀请码">{i.code}</code>
+                {i.status === "active" && (
+                  <button
+                    className="link"
+                    onClick={(e) =>
+                      copy(
+                        i.code,
+                        e.currentTarget.previousElementSibling as HTMLElement,
+                      )
+                    }
+                  >
+                    <Copy />
+                    复制
+                  </button>
+                )}
+              </div>
+            ) : i.status === "active" ? (
+              <div className="legacyInvite">
+                <div className="row">
+                  <span>旧版未保存原码</span>
+                  <button
+                    className="link"
+                    disabled={pending}
+                    onClick={() =>
+                      setRestoring(restoring === i.id ? null : i.id)
+                    }
+                  >
+                    {restoring === i.id ? "取消补录" : "补录原码"}
+                  </button>
+                  <button
+                    className="link"
+                    disabled={pending}
+                    onClick={() => resolveLegacy(i.id)}
+                  >
+                    换新码
+                  </button>
+                </div>
+                {restoring === i.id && (
+                  <form
+                    className="row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const code = String(
+                        new FormData(e.currentTarget).get("code") || "",
+                      ).trim();
+                      if (code) resolveLegacy(i.id, code);
+                    }}
+                  >
+                    <input
+                      aria-label="原邀请码"
+                      name="code"
+                      required
+                      autoComplete="off"
+                      placeholder="粘贴原邀请码，核对后显示"
+                    />
+                    <button disabled={pending} type="submit">
+                      核对并保存
+                    </button>
+                  </form>
+                )}
               </div>
             ) : (
-              <b>{i.suffix ? "•••• " + i.suffix : "旧版邀请码"}</b>
+              <span>
+                {i.suffix ? "旧版邀请码 · 尾号 " + i.suffix : "旧版未保存原码"}
+              </span>
             )}
-            <p>
-              生成于 {date(i.created)}　
-              {i.used_at
-                ? (i.username ? i.username + " 于 " : "") +
-                  date(i.used_at) +
-                  " 使用"
-                : date(i.expires) +
-                  (i.status === "expired" ? " 已过期" : " 到期")}
+            <p className="inviteDates">
+              <span>生成于 {date(i.created)}</span>
+              <span>
+                {i.used_at
+                  ? (i.username ? i.username + " 于 " : "") +
+                    date(i.used_at) +
+                    " 使用"
+                  : date(i.expires) +
+                    (i.status === "expired" ? " 已过期" : " 到期")}
+              </span>
             </p>
           </div>
         </div>

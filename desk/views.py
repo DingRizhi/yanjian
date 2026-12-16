@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
-from .management.commands.invite import issue, history
+from .management.commands.invite import issue, history, resolve_legacy
 from .models import (
     Folder,
     Paper,
@@ -98,8 +98,7 @@ def sign_in(request, d, action):
             )
             invite.used_at = timezone.now()
             invite.used_by = user
-            invite.encrypted_code = ""
-            invite.save(update_fields=["used_at", "used_by", "encrypted_code"])
+            invite.save(update_fields=["used_at", "used_by"])
     else:
         user = authenticate(request, username=name, password=d["password"])
         if not user:
@@ -292,6 +291,14 @@ def action_for(request, d, action):
         code = issue(issuer=user)
         return {"code": code, **history(user)}
     elif action == "invites":
+        return history(user)
+    elif action == "invite-restore":
+        resolve_legacy(user, d["id"], required(d, "code"))
+        return history(user)
+    elif action == "invite-replace":
+        if d.get("confirmed") is not True:
+            raise ValueError("换新后原邀请码将失效，请先确认")
+        resolve_legacy(user, d["id"])
         return history(user)
     elif action == "lookup":
         return lookup(required(d, "identifier"))

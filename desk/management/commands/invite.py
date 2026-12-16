@@ -33,6 +33,26 @@ def issue(admin=False, issuer=None):
     return code
 
 
+@transaction.atomic
+def resolve_legacy(user, pk, code=None):
+    invite = Invite.objects.select_for_update().get(
+        pk=pk,
+        issuer=user,
+        admin=False,
+        encrypted_code="",
+        used_at=None,
+        expires__gt=timezone.now(),
+    )
+    if code is None:
+        code = secrets.token_urlsafe(24)
+        invite.digest = sha256(code.encode()).hexdigest()
+    elif not secrets.compare_digest(invite.digest, sha256(code.encode()).hexdigest()):
+        raise ValueError("原码与这条记录不匹配，请核对后再试。旧码仍有效。")
+    invite.encrypted_code = cipher.encrypt(code.encode()).decode()
+    invite.suffix = code[-4:]
+    invite.save(update_fields=["digest", "encrypted_code", "suffix"])
+
+
 def history(user):
     now = timezone.now()
     rows = []
@@ -46,7 +66,7 @@ def history(user):
         )
         code = (
             cipher.decrypt(item.encrypted_code.encode()).decode()
-            if status == "active" and item.encrypted_code
+            if item.encrypted_code
             else ""
         )
         rows.append(

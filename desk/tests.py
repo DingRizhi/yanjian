@@ -416,7 +416,7 @@ class DeskTests(TestCase):
         self.assertEqual(len(history), 3)
         self.assertEqual(
             (history[-1]["status"], history[-1]["username"], history[-1]["code"]),
-            ("used", "new_user", ""),
+            ("used", "new_user", codes[0]),
         )
         self.assertEqual(self.post("invite").status_code, 200)
         self.assertEqual(self.post("invite").status_code, 400)
@@ -427,8 +427,55 @@ class DeskTests(TestCase):
         self.assertEqual(self.post("invite").status_code, 200)
         rows = self.post("invites").json()["invites"]
         self.assertEqual(sum(i["status"] == "active" for i in rows), 3)
-        self.assertTrue(any(i["status"] == "expired" and not i["code"] for i in rows))
+        self.assertTrue(
+            any(i["status"] == "expired" and i["code"] == codes[2] for i in rows)
+        )
         self.assertEqual(len(rows), 5)
+
+    def test_legacy_invite_recovery_and_replacement(self):
+        from .models import Invite
+        from hashlib import sha256
+        from django.utils import timezone
+        from datetime import timedelta
+
+        expiry = timezone.now() + timedelta(days=2)
+
+        def legacy(code):
+            return Invite.objects.create(
+                issuer=self.a, expires=expiry, digest=sha256(code.encode()).hexdigest()
+            )
+
+        old = legacy("original")
+        second = legacy("second")
+        self.client.force_login(self.b)
+        self.assertEqual(
+            self.post("invite-restore", id=old.pk, code="original").status_code, 400
+        )
+        self.assertEqual(
+            self.post("invite-replace", id=old.pk, confirmed=True).status_code, 400
+        )
+        self.client.force_login(self.a)
+        self.assertEqual(
+            self.post("invite-restore", id=old.pk, code="typo").status_code, 400
+        )
+        self.assertEqual(
+            self.post("invite-restore", id=old.pk, code="original").status_code, 200
+        )
+        self.assertEqual(
+            self.post("invite-replace", id=old.pk, confirmed=True).status_code, 400
+        )
+        self.assertEqual(self.post("invite-replace", id=second.pk).status_code, 400)
+        self.assertEqual(
+            self.post("invite-replace", id=second.pk, confirmed=True).status_code, 200
+        )
+        codes = {i["id"]: i["code"] for i in self.post("invites").json()["invites"]}
+        self.assertEqual(codes[old.pk], "original")
+        self.assertEqual(len(codes[second.pk]), 32)
+        self.assertEqual(len(codes), 2)
+        second.refresh_from_db()
+        self.assertEqual(second.expires, expiry)
+        self.assertEqual(second.digest, sha256(codes[second.pk].encode()).hexdigest())
+        self.assertNotEqual(second.digest, sha256(b"second").hexdigest())
 
     @override_settings(
         LOCAL_MODEL_URL="http://127.0.0.1:11439/v1", LOCAL_OLLAMA_MODEL="qwen3.5:27b"
