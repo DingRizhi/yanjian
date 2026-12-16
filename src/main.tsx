@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   Library,
   Inbox,
-  Star,
+  BookOpen,
   Columns3,
   Clock,
   Folder,
@@ -50,17 +50,19 @@ import {
 import { Brand, Login, Editor, Modal } from "./forms";
 import { Tools } from "./tools";
 import { VenueMetrics } from "./VenueMetrics";
+import { ReadingStatus, Rating, statusLabel } from "./Reading";
 import "./style.css";
+import "./reading.css";
 
 const library = [
   "全部文献",
   "订阅收件箱",
   "我的收藏",
-  "待读文献",
+  "未读文献",
   "最近阅读",
   "已下载",
 ];
-const navIcons = [Library, Inbox, Star, Bookmark, Clock, FileText];
+const navIcons = [Library, Inbox, Bookmark, BookOpen, Clock, FileText];
 const extras = [
   "文献检索",
   "订阅管理",
@@ -186,6 +188,9 @@ function Desk({
     [dialog, edit] = useState<Dialog | null>(null);
   const [search, query] = useState(""),
     [rank, setRank] = useState(""),
+    [category, setCategory] = useState(""),
+    [score, setScore] = useState(""),
+    [relevance, setRelevance] = useState(""),
     [status, filter] = useState(""),
     [order, sort] = useState("添加时间"),
     [offset, jump] = useState(0);
@@ -222,13 +227,45 @@ function Desk({
     tool = extras.includes(page),
     folder = s.folders.find((f) => "#" + f.id === page);
   const title = folder?.name || page;
-  function go(name: string) {
-    setPage(name);
+  const folderMap = new Map(s.folders.map((f) => [f.id, f]));
+  function folderPath(id: number) {
+    const names: string[] = [];
+    let f = folderMap.get(id);
+    while (f && names.length < s.folders.length) {
+      names.unshift(f.name);
+      f = f.parent_id ? folderMap.get(f.parent_id) : undefined;
+    }
+    return names.join(" / ");
+  }
+  const categories = s.folders
+    .map((f) => ({ id: f.id, path: folderPath(f.id) }))
+    .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
+  const hasFilters = !!(
+    search ||
+    status ||
+    category ||
+    score ||
+    rank ||
+    relevance
+  );
+  function changeFilter(set: (v: string) => void, value: string) {
+    set(value);
+    jump(0);
+    select([]);
+  }
+  function clearFilters() {
     query("");
-    setRank("");
     filter("");
+    setRank("");
+    setScore("");
+    setCategory("");
+    setRelevance("");
     select([]);
     jump(0);
+  }
+  function go(name: string) {
+    setPage(name);
+    clearFilters();
     expand(0);
     edit(null);
     sort(name === library[4] ? "最近阅读" : "添加时间");
@@ -237,6 +274,10 @@ function Desk({
   useEffect(() => {
     if (page.startsWith("#") && !folder) go(library[0]);
   }, [folder, page]);
+  useEffect(() => {
+    if (Number(category) && !s.folders.some((f) => f.id === Number(category)))
+      setCategory("");
+  }, [category, s.folders]);
   function tree(parent: number | null = null, depth = 0): ReactNode {
     return s.folders
       .filter((f) => f.parent_id === parent)
@@ -290,13 +331,19 @@ function Desk({
       inView(p, page) &&
       (!rank ||
         (rank === "published" ? p.published : p.ranks?.includes(rank))) &&
-      (!status
-        ? inbox
-          ? !low(p)
-          : true
-        : inbox
-          ? status === "全部" || p.matches.some((m) => m.rating === status)
-          : p.status === status) &&
+      (!status || p.status === status) &&
+      (!inbox ||
+        (relevance
+          ? relevance === "全部" ||
+            p.matches.some((m) => m.rating === relevance)
+          : !low(p))) &&
+      (!category ||
+        (category === "none"
+          ? p.folders.length === 0
+          : category === "filed"
+            ? p.folders.length > 0
+            : p.folders.includes(Number(category)))) &&
+      (!score || (score === "none" ? !p.score : p.score >= Number(score))) &&
       [p.title, p.zh, p.authors, p.doi, p.source, p.summary, p.notes]
         .join(" ")
         .toLowerCase()
@@ -306,6 +353,9 @@ function Desk({
     filtered.sort((a, b) => b.date.localeCompare(a.date));
   if (order === "最近阅读")
     filtered.sort((a, b) => (b.opened || "").localeCompare(a.opened || ""));
+  if (order === "星级从高到低") filtered.sort((a, b) => b.score - a.score);
+  if (order === "星级从低到高")
+    filtered.sort((a, b) => (a.score || 6) - (b.score || 6));
   const start = Math.min(
     offset,
     Math.max(0, Math.floor((filtered.length - 1) / 25) * 25),
@@ -316,7 +366,7 @@ function Desk({
     : undefined;
   async function action(op: string, value?: unknown, ids = selected) {
     if (op === "delete" && !confirm("确定删除选中的文献及已保存的 PDF？"))
-      return;
+      return false;
     const ok = await run(
       "bulk",
       { op, value, ids },
@@ -326,6 +376,7 @@ function Desk({
       select([]);
       edit(null);
     }
+    return ok;
   }
   async function addExample() {
     wait(true);
@@ -346,7 +397,11 @@ function Desk({
     const downloading = job && ["running", "queued"].includes(job.state);
     const selectedRow = selected.includes(p.id);
     return (
-      <article key={p.id} className={selectedRow ? "selected" : ""}>
+      <article
+        key={p.id}
+        data-reading={p.status}
+        className={selectedRow ? "selected" : ""}
+      >
         <div className="gridrow">
           <input
             type="checkbox"
@@ -361,6 +416,10 @@ function Desk({
             }
           />
           <div className="papername">
+            <ReadingStatus
+              value={p.status}
+              change={(value) => action("status", value, [p.id])}
+            />
             <a
               href={link}
               target="_blank"
@@ -379,17 +438,33 @@ function Desk({
             </a>
             <p title={p.authors}>{p.authors}</p>
             <div className="chips">
+              {p.folders.map((id) => (
+                <button
+                  className="folderChip"
+                  key={id}
+                  onClick={() => go("#" + id)}
+                  title={"查看分类 · " + folderPath(id)}
+                >
+                  <Folder />
+                  {folderPath(id)}
+                </button>
+              ))}
+              {!p.folders.length && !inbox && (
+                <button
+                  className="unfiled"
+                  title="选择分类"
+                  onClick={() => edit({ kind: "assign", id: p.id })}
+                >
+                  <FolderPlus />
+                  未分类
+                </button>
+              )}
               <VenueMetrics paper={p} />
               {p.ranks
                 ?.filter((r) => r !== "ccf")
                 .map((r) => (
                   <span key={r}>{ranks[r]}</span>
                 ))}
-              {p.folders.map((id) => (
-                <button key={id} onClick={() => go("#" + id)}>
-                  {s.folders.find((f) => f.id === id)?.name}
-                </button>
-              ))}
               {inbox &&
                 p.matches.map((m) => (
                   <span key={m.feed + m.rating} title={m.reason}>
@@ -463,10 +538,12 @@ function Desk({
               )}
               <button
                 className={"icon " + (p.star ? "starred" : "")}
-                title="收藏"
+                title={p.star ? "取消收藏" : "收藏"}
+                aria-label="收藏"
+                aria-pressed={p.star}
                 onClick={() => action("star", !p.star, [p.id])}
               >
-                <Star fill={p.star ? "currentColor" : "none"} />
+                <Bookmark fill={p.star ? "currentColor" : "none"} />
               </button>
               <button
                 className="icon"
@@ -476,7 +553,11 @@ function Desk({
                 <MoreHorizontal />
               </button>
             </div>
-            {inbox ? (
+            <Rating
+              value={p.score || 0}
+              change={(value) => action("score", value, [p.id])}
+            />
+            {inbox && (
               <button
                 className="link"
                 onClick={() => action("inbox", false, [p.id])}
@@ -484,16 +565,6 @@ function Desk({
                 <Plus />
                 收入文献库
               </button>
-            ) : (
-              <select
-                aria-label="阅读状态"
-                value={p.status}
-                onChange={(e) => action("status", e.target.value, [p.id])}
-              >
-                {statuses.map((st) => (
-                  <option key={st}>{st}</option>
-                ))}
-              </select>
             )}
           </div>
         </div>
@@ -649,6 +720,11 @@ function Desk({
             {!tool && (
               <>
                 <span>{filtered.length} 篇</span>
+                {hasFilters && (
+                  <button className="link resetFilters" onClick={clearFilters}>
+                    清除筛选
+                  </button>
+                )}
                 <button
                   className="primary"
                   onClick={() => edit({ kind: "paper" })}
@@ -677,31 +753,81 @@ function Desk({
                     }}
                   />
                 </label>
+                {inbox && (
+                  <select
+                    aria-label="订阅相关性"
+                    value={relevance}
+                    className={relevance ? "applied" : ""}
+                    onChange={(e) => changeFilter(setRelevance, e.target.value)}
+                  >
+                    <option value="">隐藏低相关</option>
+                    {["全部", "高度相关", "相关", "待确认", "低相关"].map(
+                      (st) => (
+                        <option key={st}>{st}</option>
+                      ),
+                    )}
+                  </select>
+                )}
+                {page !== library[3] && (
+                  <select
+                    aria-label="按阅读状态筛选"
+                    value={status}
+                    className={status ? "applied" : ""}
+                    onChange={(e) => changeFilter(filter, e.target.value)}
+                  >
+                    <option value="">全部状态</option>
+                    {statuses.map((st) => (
+                      <option value={st} key={st}>
+                        {statusLabel(st)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {!inbox && (
+                  <select
+                    aria-label="按分类筛选"
+                    className={"categoryFilter " + (category ? "applied" : "")}
+                    title={
+                      Number(category)
+                        ? folderPath(Number(category))
+                        : "按分类筛选"
+                    }
+                    value={category}
+                    onChange={(e) => changeFilter(setCategory, e.target.value)}
+                  >
+                    <option value="">全部分类</option>
+                    <option value="none">未分类</option>
+                    <option value="filed">已分类</option>
+                    {!!categories.length && (
+                      <optgroup label="我的分类">
+                        {categories.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.path}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                )}
                 <select
-                  aria-label="筛选"
-                  value={status}
-                  onChange={(e) => {
-                    filter(e.target.value);
-                    jump(0);
-                    select([]);
-                  }}
+                  aria-label="按星级筛选"
+                  value={score}
+                  className={score ? "applied" : ""}
+                  onChange={(e) => changeFilter(setScore, e.target.value)}
                 >
-                  <option value="">{inbox ? "隐藏低相关" : "全部状态"}</option>
-                  {(inbox
-                    ? ["全部", "高度相关", "相关", "待确认", "低相关"]
-                    : statuses
-                  ).map((st) => (
-                    <option key={st}>{st}</option>
-                  ))}
+                  <option value="">全部星级</option>
+                  <option value="5">仅 5 星</option>
+                  <option value="4">4 星及以上</option>
+                  <option value="3">3 星及以上</option>
+                  <option value="2">2 星及以上</option>
+                  <option value="1">已评分</option>
+                  <option value="none">未评分</option>
                 </select>
                 <select
                   aria-label="发表与分级"
                   value={rank}
-                  onChange={(e) => {
-                    setRank(e.target.value);
-                    select([]);
-                    jump(0);
-                  }}
+                  className={rank ? "applied" : ""}
+                  onChange={(e) => changeFilter(setRank, e.target.value)}
                 >
                   <option value="">全部级别</option>
                   <option value="published">仅已发表</option>
@@ -714,13 +840,16 @@ function Desk({
                 <select
                   aria-label="排序"
                   value={order}
-                  onChange={(e) => {
-                    sort(e.target.value);
-                    jump(0);
-                    select([]);
-                  }}
+                  className={order.startsWith("星级") ? "applied" : ""}
+                  onChange={(e) => changeFilter(sort, e.target.value)}
                 >
-                  {["添加时间", "发表日期", "最近阅读"].map((st) => (
+                  {[
+                    "添加时间",
+                    "发表日期",
+                    "最近阅读",
+                    "星级从高到低",
+                    "星级从低到高",
+                  ].map((st) => (
                     <option key={st}>{st}</option>
                   ))}
                 </select>
@@ -759,7 +888,9 @@ function Desk({
                       更多操作
                     </option>
                     {statuses.map((st) => (
-                      <option key={st}>{st}</option>
+                      <option value={st} key={st}>
+                        {statusLabel(st)}
+                      </option>
                     ))}
                     <option value="translate_all">一键全翻</option>
                     {Object.keys(tasks)
@@ -807,7 +938,7 @@ function Desk({
                     <BookMarked />
                   </div>
                   <h3>
-                    {search || status
+                    {hasFilters
                       ? "未找到匹配的文献"
                       : inbox
                         ? "暂时没有新论文"
@@ -815,7 +946,9 @@ function Desk({
                           ? "添加第一篇文献"
                           : "这里还没有文献"}
                   </h3>
-                  {page === library[0] && !search && !status ? (
+                  {hasFilters ? (
+                    <button onClick={clearFilters}>清除筛选条件</button>
+                  ) : page === library[0] ? (
                     <>
                       <p>通过 DOI、arXiv 链接或本地 PDF 建立你的文献库。</p>
                       <div className="row">
@@ -951,7 +1084,7 @@ function Desk({
                     }
                   >
                     {included ? <Check /> : <Folder />}
-                    {f.name}
+                    {folderPath(f.id)}
                     <span>{included ? "移出" : "加入"}</span>
                   </button>
                 );

@@ -645,16 +645,6 @@ article.selected {
   flex-wrap: nowrap;
   margin: -4px 0 7px -5px;
 }
-.commands select {
-  font-size: 12px;
-  border: 0;
-  color: var(--dim);
-  background: transparent;
-  padding: 2px;
-}
-.commands .starred {
-  color: #bc8525;
-}
 .pdf {
   font-weight: 600;
   gap: 3px;
@@ -988,7 +978,7 @@ summary {
     width: 100%;
   }
   .gridrow {
-    grid-template-columns: 16px 1fr;
+    grid-template-columns: 16px minmax(0, 1fr);
     gap: 9px;
     padding: 17px 4px;
   }

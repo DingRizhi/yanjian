@@ -53,6 +53,7 @@ class DeskTests(TestCase):
         for field, value in [
             ("notes", "my note"),
             ("star", True),
+            ("score", 5),
             ("inbox", False),
             ("opened", timezone.now()),
             ("file", "saved.pdf"),
@@ -61,10 +62,49 @@ class DeskTests(TestCase):
             Paper.objects.filter(title=field).update(**{field: value})
         accept(self.feed, {"title": "expired"})
         expire_candidates(timezone.now() + timedelta(days=8))
-        self.assertEqual(Paper.objects.count(), 6)
+        self.assertEqual(Paper.objects.count(), 7)
+        self.assertTrue(Paper.objects.filter(title="score", score=5).exists())
         self.assertEqual(accept(self.feed, {"title": "expired"}), 0)
         self.assertTrue(Match.objects.filter(feed=other).exists())
         self.assertFalse(Paper.objects.filter(title="expired").exists())
+
+    def test_personal_scores(self):
+        paper = Paper.objects.create(
+            owner=self.a, uid="one", title="Study", status="已读", star=True
+        )
+        other = Paper.objects.create(owner=self.b, uid="one", title="Study")
+        folder = Folder.objects.create(owner=self.a, name="重点论文")
+        paper.folders.add(folder)
+        self.assertEqual(self.post("state").json()["papers"][0]["score"], 0)
+        for score in [1, 4, 5]:
+            self.assertEqual(
+                self.post(
+                    "bulk", op="score", value=score, ids=[paper.pk, other.pk]
+                ).status_code,
+                200,
+            )
+            row = self.post("state").json()["papers"][0]
+            self.assertEqual(
+                (row["score"], row["status"], row["star"], row["folders"]),
+                (score, "已读", True, [folder.pk]),
+            )
+        other.refresh_from_db()
+        self.assertEqual(other.score, 0)
+        for invalid in [-1, 6, True, "5", None, 2.5]:
+            self.assertEqual(
+                self.post(
+                    "bulk", op="score", value=invalid, ids=[paper.pk]
+                ).status_code,
+                400,
+            )
+        self.post("bulk", op="status", value="待读", ids=[paper.pk])
+        self.post("bulk", op="star", value=False, ids=[paper.pk])
+        self.post("bulk", op="remove", value=folder.pk, ids=[paper.pk])
+        paper.refresh_from_db()
+        self.assertEqual(paper.score, 5)
+        self.post("bulk", op="score", value=0, ids=[paper.pk])
+        paper.refresh_from_db()
+        self.assertEqual(paper.score, 0)
 
     @patch.dict(
         "desk.sources.SOURCES",

@@ -123,6 +123,7 @@ def snapshot(user):
                 "id",
                 "inbox",
                 "star",
+                "score",
                 "opened",
                 "status",
                 "created",
@@ -226,6 +227,11 @@ def bulk(user, d):
         qs.update(**{op: bool(d["value"])})
     elif op == "status" and d["value"] in ["待读", "在读", "已读"]:
         qs.update(status=d["value"])
+    elif op == "score":
+        score = d.get("value")
+        if type(score) is not int or not 0 <= score <= 5:
+            raise ValueError("评分应为 1 至 5 星，0 表示取消评分")
+        qs.update(score=score)
     elif op == "delete":
         for p in qs:
             if p.file:

@@ -98,6 +98,7 @@ class Paper(Owned):
     file = models.FileField(upload_to="pdf/%Y/%m/", blank=True)
     folders = models.ManyToManyField(Folder)
     status = models.CharField(default="待读", max_length=8)
+    score = models.PositiveSmallIntegerField(default=0)
     star = models.BooleanField(default=False)
     inbox = models.BooleanField(default=False)
     notes = models.TextField(blank=True)
@@ -106,6 +107,11 @@ class Paper(Owned):
 
     class Meta:
         unique_together = ("owner", "uid")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(score__lte=5), name="paper_score_at_most_five"
+            )
+        ]
 
 
 class Match(models.Model):

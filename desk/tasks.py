@@ -258,6 +258,7 @@ def expire_candidates(now):
                     paper__owner=feed.owner,
                     paper__inbox=True,
                     paper__star=False,
+                    paper__score=0,
                     paper__notes="",
                     paper__file="",
                     paper__status="待读",

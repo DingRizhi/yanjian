@@ -38,6 +38,7 @@ export type Paper = {
   translation: string;
   notes: string;
   star: boolean;
+  score: number;
   status: string;
   folders: number[];
   saved: boolean;
