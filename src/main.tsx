@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Library,
@@ -228,6 +228,14 @@ function Desk({
     folder = s.folders.find((f) => "#" + f.id === page);
   const title = folder?.name || page;
   const folderMap = new Map(s.folders.map((f) => [f.id, f]));
+  const folderCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const paper of s.papers) {
+      if (paper.inbox) continue;
+      for (const id of paper.folders) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+  }, [s.papers]);
   function folderPath(id: number) {
     const names: string[] = [];
     let f = folderMap.get(id);
@@ -283,7 +291,8 @@ function Desk({
       .filter((f) => f.parent_id === parent)
       .map((f) => {
         const child = s.folders.some((x) => x.parent_id === f.id),
-          closed = collapsed.includes(f.id);
+          closed = collapsed.includes(f.id),
+          count = folderCounts.get(f.id) ?? 0;
         return (
           <div key={f.id}>
             <div
@@ -307,11 +316,13 @@ function Desk({
               )}
               <button
                 className="folder"
-                title={f.name}
+                title={`${f.name} · ${count} 篇`}
+                aria-label={`${f.name}，${count} 篇`}
                 onClick={() => go("#" + f.id)}
               >
                 <Folder />
                 <span>{f.name}</span>
+                <small>{count}</small>
               </button>
               <button
                 aria-label={"编辑分类 " + f.name}

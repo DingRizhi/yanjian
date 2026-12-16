@@ -411,7 +411,13 @@ nav .active:hover,
 }
 .tree .folder {
   min-width: 0;
+  flex: 1;
+  padding-right: 7px;
+  gap: 8px;
   background: transparent;
+}
+.tree .folder small {
+  flex-shrink: 0;
 }
 .tree .tiny + .folder {
   padding-left: 0;
