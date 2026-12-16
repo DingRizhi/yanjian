@@ -1,0 +1,17 @@
+[Unit]
+Description=Yanjian personal literature library
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/codes/yanjian
+Environment=YANJIAN_HOSTS=localhost,127.0.0.1
+EnvironmentFile=-%h/codes/yanjian/data/service.env
+ExecStart=%h/codes/yanjian/.venv/bin/gunicorn --bind ${YANJIAN_BIND} --workers 2 --threads 4 --timeout 150 desk.wsgi:application
+Environment=YANJIAN_BIND=127.0.0.1:8088
+Restart=on-failure
+RestartSec=4
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

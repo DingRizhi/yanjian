@@ -1,0 +1,556 @@
+import { useState, type FormEvent, type ReactNode } from "react";
+import {
+  BookOpen,
+  ArrowRight,
+  X,
+  LoaderCircle,
+  FileUp,
+  Search,
+} from "lucide-react";
+import {
+  api,
+  fields,
+  errorText,
+  sources,
+  type State,
+  type Dialog,
+  type Paper,
+  type Run,
+} from "./core";
+
+export function Brand() {
+  return (
+    <div className="brand">
+      <span>
+        <BookOpen size={22} />
+      </span>
+      研笺
+    </div>
+  );
+}
+export function Login({ refresh }: { refresh: () => void }) {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const [register, setRegister] = useState(params.has("invite"));
+  const [loading, setLoading] = useState(false),
+    [error, setError] = useState("");
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      await api(register ? "register" : "login", fields(e.currentTarget));
+      history.replaceState(null, "", "/");
+      refresh();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <main className="login">
+      <section className="cover">
+        <Brand />
+        <div>
+          <h1>个人科研文献库</h1>
+          <p>追踪研究进展，整理与阅读论文。</p>
+        </div>
+        <svg
+          className="landscape"
+          viewBox="0 0 720 390"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {Array.from({ length: 46 }, (_, i) => (
+            <path
+              key={i}
+              d={`M -20 ${112 + i * 5} C 130 ${-51 + i * 8} 239 ${70 + i * 3} 360 ${212 + i * 3} C 480 ${90 + i * 2} 558 ${-60 + i * 9} 750 ${56 + i * 6}`}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.1"
+            />
+          ))}
+        </svg>
+      </section>
+      <section className="loginform">
+        <form onSubmit={submit}>
+          <div className="mobilebrand">
+            <Brand />
+          </div>
+          <h2>{register ? "创建账号" : "登录研笺"}</h2>
+          <label>
+            用户名
+            <input
+              required
+              autoComplete="username"
+              name="username"
+              placeholder="输入用户名"
+            />
+          </label>
+          <label>
+            密码
+            <input
+              required
+              type="password"
+              minLength={register ? 10 : 1}
+              name="password"
+              autoComplete={register ? "new-password" : "current-password"}
+              placeholder={register ? "至少 10 位" : "输入密码"}
+            />
+          </label>
+          {register && (
+            <label>
+              邀请码
+              <input
+                required
+                defaultValue={params.get("invite") || ""}
+                name="code"
+                placeholder="向管理员获取邀请码"
+              />
+            </label>
+          )}
+          {error && <p role="alert">{error}</p>}
+          <button className="primary" disabled={loading}>
+            {register ? "注册并登录" : "登录"}
+            {loading ? <LoaderCircle className="spin" /> : <ArrowRight />}
+          </button>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setError("");
+              setRegister(!register);
+            }}
+          >
+            {register ? "已有账号，返回登录" : "使用邀请码注册"}
+          </button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+export function Modal({
+  title,
+  close,
+  children,
+  wide = false,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  return (
+    <div
+      className="backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={"modal " + (wide ? "wide" : "")}
+      >
+        <header>
+          <h2>{title}</h2>
+          <button aria-label="关闭" className="icon" onClick={close}>
+            <X />
+          </button>
+        </header>
+        {children}
+      </section>
+    </div>
+  );
+}
+export function Editor({
+  state,
+  dialog,
+  close,
+  run,
+  toast,
+  refresh,
+}: {
+  state: State;
+  dialog: Dialog;
+  close: () => void;
+  run: Run;
+  toast: (v: string) => void;
+  refresh: () => void;
+}) {
+  const { kind, id } = dialog;
+  const f = state.folders.find((x) => x.id === id),
+    model = state.models.find((x) => x.id === id),
+    feed = state.feeds.find((x) => x.id === id);
+  const [paper, setPaper] = useState<Partial<Paper>>(dialog.paper || {});
+  const [busy, setBusy] = useState(false),
+    [identifier, setIdentifier] = useState(""),
+    [revision, setRevision] = useState(0);
+  const [file, setFile] = useState<File | null>(null);
+  const [savedId, setSavedId] = useState(id);
+  const titles: Record<string, string> = {
+    folder: "分类",
+    model: "模型连接",
+    feed: "订阅",
+    paper: "文献",
+    password: "登录密码",
+    upload: "PDF 附件",
+  };
+  async function resolve() {
+    if (!identifier.trim()) return;
+    setBusy(true);
+    try {
+      setPaper({ ...paper, ...(await api("lookup", { identifier })) });
+      setRevision(revision + 1);
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    setBusy(true);
+    try {
+      if (kind === "paper" || kind === "upload") {
+        let pk = savedId,
+          duplicate = false;
+        if (kind === "paper") {
+          const result = await api("paper", {
+            ...Object.fromEntries(data),
+            id: pk,
+          });
+          pk = result.id;
+          duplicate = result.duplicate;
+          setSavedId(pk);
+        }
+        if (
+          file &&
+          (!duplicate ||
+            confirm("文献已存在，确定用新文件覆盖它的 PDF 附件吗？"))
+        ) {
+          const fd = new FormData();
+          fd.append("id", String(pk));
+          fd.append("file", file);
+          await api("upload", fd);
+        }
+        toast(duplicate ? "文献已在个人文献库中" : "已保存");
+        close();
+      } else if (
+        await run(
+          kind,
+          { ...Object.fromEntries(data), id, sources: data.getAll("sources") },
+          "已保存",
+        )
+      )
+        close();
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      refresh();
+      setBusy(false);
+    }
+  }
+  function upload(chosen: File | null) {
+    if (chosen && chosen.size > 64 * 1024 * 1024) {
+      toast("文件不能超过 64 MB");
+      return;
+    }
+    setFile(chosen);
+    const title = document.querySelector<HTMLInputElement>("#paper-title");
+    if (chosen && title && !title.value)
+      title.value = chosen.name.replace(/\.pdf$/i, "");
+  }
+  return (
+    <Modal
+      title={(id || kind === "password" ? "编辑" : "添加") + titles[kind]}
+      close={close}
+      wide={kind === "paper"}
+    >
+      <form onSubmit={submit}>
+        {kind === "folder" && (
+          <>
+            <label>
+              分类名称
+              <input
+                name="name"
+                autoFocus
+                required
+                defaultValue={f?.name}
+                maxLength={80}
+              />
+            </label>
+            <label>
+              上级分类
+              <select
+                name="parent"
+                defaultValue={f?.parent_id || dialog.parent || ""}
+              >
+                <option value="">顶级分类</option>
+                {state.folders
+                  .filter((x) => x.id !== id)
+                  .map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </>
+        )}
+        {kind === "model" && (
+          <>
+            <label>
+              连接名称
+              <input
+                required
+                name="name"
+                defaultValue={model?.name}
+                placeholder="科研翻译"
+              />
+            </label>
+            <label>
+              API 基础地址
+              <input
+                type="url"
+                name="url"
+                required
+                defaultValue={model?.url}
+                placeholder="https://api.example.com/v1"
+              />
+            </label>
+            <p className="hint">
+              使用 OpenAI 兼容接口，自动追加 /chat/completions。
+            </p>
+            <label>
+              API Key
+              <input
+                type="password"
+                autoComplete="new-password"
+                name="key"
+                placeholder={
+                  model ? "留空沿用已保存的密钥" : "输入服务商提供的密钥"
+                }
+              />
+            </label>
+            <label>
+              模型 ID
+              <input
+                required
+                name="model"
+                defaultValue={model?.model}
+                placeholder="填写服务商提供的模型名称"
+              />
+            </label>
+          </>
+        )}
+        {kind === "password" && (
+          <>
+            <label>
+              原密码
+              <input type="password" name="old" required />
+            </label>
+            <label>
+              新密码
+              <input
+                type="password"
+                required
+                minLength={10}
+                name="password"
+                placeholder="至少 10 位"
+              />
+            </label>
+          </>
+        )}
+        {kind === "feed" && (
+          <>
+            <label>
+              订阅名称
+              <input
+                name="name"
+                required
+                defaultValue={feed?.name}
+                placeholder="多模态神经影像"
+              />
+            </label>
+            <label>
+              检索词
+              <input
+                required
+                name="query"
+                defaultValue={feed?.query}
+                placeholder="例如 brain MRI synthesis"
+              />
+            </label>
+            <div className="row">
+              {sources.map((s) => (
+                <label className="check" key={s}>
+                  <input
+                    type="checkbox"
+                    name="sources"
+                    value={s}
+                    defaultChecked={
+                      feed ? feed.sources.includes(s) : s === "arXiv"
+                    }
+                  />
+                  {s}
+                </label>
+              ))}
+            </div>
+            <label>
+              每天执行时间（北京时间）
+              <select name="hour" defaultValue={feed?.hour ?? 8}>
+                {Array.from({ length: 24 }, (_, n) => (
+                  <option value={n} key={n}>
+                    {String(n).padStart(2, "0")}:00
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              AI 筛选要求（可选）
+              <textarea
+                name="criteria"
+                rows={4}
+                defaultValue={feed?.criteria}
+                placeholder="优先关注临床信息生成脑影像，排除单纯分割任务。"
+              />
+            </label>
+            <p className="hint">
+              每个来源取最近 10
+              条结果并去重。填写筛选要求前，请在模型管理中绑定订阅筛选模型。
+            </p>
+          </>
+        )}
+        {kind === "paper" && (
+          <>
+            {!id && (
+              <div className="row lookup">
+                <input
+                  placeholder="DOI、arXiv 编号或链接"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      resolve();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={busy || !identifier}
+                  onClick={resolve}
+                >
+                  <Search />
+                  获取信息
+                </button>
+              </div>
+            )}
+            <div className="stack" key={revision}>
+              <label>
+                原文标题
+                <input
+                  name="title"
+                  id="paper-title"
+                  required
+                  defaultValue={paper.title}
+                />
+              </label>
+              <label>
+                中文标题
+                <input name="zh" defaultValue={paper.zh} />
+              </label>
+              <div className="pair">
+                {(
+                  [
+                    ["authors", "作者"],
+                    ["doi", "DOI"],
+                    ["source", "期刊 / 会议"],
+                    ["date", "发表日期"],
+                    ["url", "论文主页"],
+                    ["pdf", "PDF 直链"],
+                  ] as const
+                ).map(([key, name]) => (
+                  <label key={key}>
+                    {name}
+                    <input name={key} defaultValue={paper[key]} />
+                  </label>
+                ))}
+              </div>
+              <label>
+                中文速览（100 字内）
+                <textarea
+                  name="summary"
+                  maxLength={100}
+                  defaultValue={paper.summary}
+                />
+              </label>
+              <label>
+                原文摘要
+                <textarea
+                  name="abstract"
+                  rows={4}
+                  defaultValue={paper.abstract}
+                />
+              </label>
+              <label>
+                中文摘要
+                <textarea
+                  name="translation"
+                  rows={4}
+                  defaultValue={paper.translation}
+                />
+              </label>
+              <label>
+                个人笔记
+                <textarea name="notes" defaultValue={paper.notes} />
+              </label>
+            </div>
+          </>
+        )}
+        {["paper", "upload"].includes(kind) && (
+          <label className="file">
+            <FileUp /> {file?.name || "上传 PDF · 最大 64 MB"}
+            <input
+              type="file"
+              accept="application/pdf"
+              onChange={(e) => upload(e.target.files?.[0] || null)}
+            />
+          </label>
+        )}
+        <footer>
+          {id && ["folder", "feed", "model"].includes(kind) && (
+            <button
+              type="button"
+              className="danger"
+              onClick={async () => {
+                if (
+                  confirm(
+                    "确定删除此" + titles[kind] + "？已保存的论文将保留。",
+                  ) &&
+                  (await run(kind + "-delete", { id }, "已删除"))
+                )
+                  close();
+              }}
+            >
+              删除
+            </button>
+          )}
+          <button type="button" onClick={close}>
+            取消
+          </button>
+          <button
+            className="primary"
+            disabled={busy || (kind === "upload" && !file)}
+          >
+            {busy ? <LoaderCircle className="spin" /> : "保存"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}

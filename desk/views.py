@@ -1,0 +1,378 @@
+import json
+from hashlib import sha256
+from django.conf import settings
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
+from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.validators import URLValidator
+from django.db import transaction, IntegrityError
+from django.http import JsonResponse, FileResponse, Http404
+from django.urls import path
+from django.utils import timezone
+from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
+from .management.commands.invite import issue
+from .models import Folder, Paper, Feed, Job, Provider, Invite, Binding
+from .network import cipher, chat, MAX_PDF
+from .sources import lookup, SOURCES
+from .tasks import (
+    PROMPTS,
+    FIELDS,
+    enqueue,
+    enrich,
+    find_paper,
+    uid,
+    store_pdf,
+    error_message,
+)
+
+TEXT = [
+    "title",
+    "zh",
+    "authors",
+    "date",
+    "source",
+    "doi",
+    "url",
+    "pdf",
+    "abstract",
+    "translation",
+    "summary",
+    "notes",
+]
+validate_url = URLValidator(schemes=["https", "http"])
+
+
+def required(d, key):
+    value = d.get(key, "").strip()
+    if not value:
+        raise ValueError("请填写必填项")
+    return value
+
+
+def password(d):
+    value = d["password"]
+    if not 10 <= len(value) <= 200:
+        raise ValueError("密码长度应为 10 至 200 位")
+    return value
+
+
+def sign_in(request, d, action):
+    key = "auth-" + request.META["REMOTE_ADDR"]
+    if cache.get(key, 0) >= 15:
+        raise ValueError("尝试过于频繁，请稍后再试")
+    cache.set(key, cache.get(key, 0) + 1, 300)
+    name = required(d, "username")
+    if action == "register":
+        with transaction.atomic():
+            invite = Invite.objects.filter(
+                digest=sha256(required(d, "code").encode()).hexdigest(),
+                expires__gt=timezone.now(),
+            ).first()
+            if not invite or (
+                invite.admin and User.objects.filter(is_staff=True).exists()
+            ):
+                raise ValueError("邀请码已失效")
+            User._meta.get_field("username").clean(name, None)
+            user = User.objects.create_user(
+                name, password=password(d), is_staff=invite.admin
+            )
+            invite.delete()
+    else:
+        user = authenticate(request, username=name, password=d["password"])
+        if not user:
+            raise ValueError("用户名或密码错误")
+    login(request, user)
+    cache.delete(key)
+
+
+def snapshot(user):
+    if not user.is_authenticated:
+        return {"user": None}
+
+    def own(model):
+        return model.objects.filter(owner=user)
+
+    papers = []
+    for p in own(Paper).order_by("-id").prefetch_related("folders", "match_set__feed"):
+        item = {
+            k: getattr(p, k)
+            for k in TEXT + ["id", "inbox", "star", "opened", "status", "created"]
+        }
+        item.update(
+            saved=bool(p.file),
+            folders=[f.pk for f in p.folders.all()],
+            matches=[
+                dict(feed=m.feed.name, rating=m.rating, reason=m.reason)
+                for m in p.match_set.all()
+            ],
+        )
+        papers.append(item)
+    jobs = own(Job)
+    return dict(
+        user=user.username,
+        admin=user.is_staff,
+        papers=papers,
+        folders=list(own(Folder).values("id", "name", "parent_id")),
+        feeds=list(own(Feed).values()),
+        models=list(own(Provider).values("id", "name", "url", "model")),
+        bindings=list(own(Binding).values("task", "provider_id", "prompt")),
+        jobs=list(
+            jobs.values(
+                "id",
+                "kind",
+                "state",
+                "info",
+                "model",
+                "tokens",
+                "created",
+                "paper_id",
+                "feed_id",
+                "paper__title",
+                "feed__name",
+            )[:150]
+        ),
+        busy=jobs.filter(state__in=["running", "queued"]).count(),
+    )
+
+
+@transaction.atomic
+def edit_paper(user, d):
+    data = {k: d.get(k, "").strip() for k in TEXT}
+    data["title"] = required(d, "title")
+    data["summary"] = data["summary"][:100]
+    for field in ("url", "pdf"):
+        if data[field]:
+            validate_url(data[field])
+    if d.get("id"):
+        p = Paper.objects.get(owner=user, pk=d["id"])
+        for k, v in data.items():
+            setattr(p, k, v)
+        p.uid = uid(data)
+        p.save()
+    else:
+        p = find_paper(user, data)
+        if p:
+            p.inbox = False
+            p.save(update_fields=["inbox"])
+            return {"id": p.pk, "duplicate": True}
+        p = Paper.objects.create(owner=user, uid=uid(data), **data)
+        enrich(p)
+    return {"id": p.pk}
+
+
+@transaction.atomic
+def bulk(user, d):
+    qs = Paper.objects.filter(owner=user, pk__in=d["ids"])
+    if not qs.exists():
+        raise ValueError("请选择文献")
+    op = d["op"]
+    if op in ("inbox", "star"):
+        qs.update(**{op: bool(d["value"])})
+    elif op == "status" and d["value"] in ["待读", "在读", "已读"]:
+        qs.update(status=d["value"])
+    elif op == "delete":
+        for p in qs:
+            if p.file:
+                transaction.on_commit(lambda f=p.file: f.storage.delete(f.name))
+        qs.delete()
+    elif op in ("add", "remove"):
+        folder = Folder.objects.get(owner=user, pk=d["value"])
+        for p in qs:
+            if op == "add":
+                p.folders.add(folder)
+            else:
+                p.folders.remove(folder)
+        if op == "add":
+            qs.update(inbox=False)
+    elif op in [*FIELDS, "download"]:
+        if op in FIELDS and not Binding.objects.filter(owner=user, task=op).exists():
+            raise ValueError("请先在模型管理中为该任务选择模型")
+        for p in qs:
+            if op == "download" and not p.pdf:
+                raise ValueError("请先在编辑中补充 PDF 直链，或上传文件")
+            if op in ("summary", "translation") and not p.abstract:
+                raise ValueError("请先补充原文摘要")
+            enqueue(user, op, p)
+    else:
+        raise ValueError("未知操作")
+
+
+def action_for(request, d, action):
+    user = request.user
+
+    def own(model):
+        return model.objects.filter(owner=user)
+
+    def item(model):
+        return own(model).get(pk=d["id"])
+
+    if action == "state":
+        return snapshot(user)
+    if action in ("login", "register"):
+        sign_in(request, d, action)
+        return {}
+    if not user.is_authenticated:
+        raise PermissionError
+    if action == "logout":
+        logout(request)
+    elif action == "password":
+        if not user.check_password(d["old"]):
+            raise ValueError("原密码错误")
+        user.set_password(password(d))
+        user.save()
+        update_session_auth_hash(request, user)
+    elif action == "invite" and user.is_staff:
+        return {"code": issue()}
+    elif action == "lookup":
+        return lookup(required(d, "identifier"))
+    elif action == "search":
+        return {"results": SOURCES[d["source"]](required(d, "query"))}
+    elif action == "paper":
+        return edit_paper(user, d)
+    elif action == "bulk":
+        bulk(user, d)
+    elif action == "upload":
+        p = item(Paper)
+        store_pdf(p, request.FILES["file"].read(MAX_PDF + 1))
+    elif action == "folder":
+        with transaction.atomic():
+            f = item(Folder) if d.get("id") else Folder(owner=user)
+            f.name = required(d, "name")
+            f.parent = own(Folder).get(pk=d["parent"]) if d.get("parent") else None
+            parent = f.parent
+            while parent:
+                if f.pk == parent.pk:
+                    raise ValueError("不能循环嵌套分类")
+                parent = parent.parent
+            if (
+                own(Folder)
+                .filter(name=f.name, parent=f.parent)
+                .exclude(pk=f.pk)
+                .exists()
+            ):
+                raise ValueError("同级分类已存在")
+            f.save()
+    elif action in ("folder-delete", "model-delete", "feed-delete"):
+        item(
+            {"folder-delete": Folder, "model-delete": Provider, "feed-delete": Feed}[
+                action
+            ]
+        ).delete()
+    elif action == "model":
+        p = item(Provider) if d.get("id") else Provider(owner=user)
+        url = required(d, "url").rstrip("/")
+        validate_url(url)
+        if p.pk and p.url != url and not d.get("key") and p.key:
+            raise ValueError("变更服务地址请重新输入 API Key")
+        p.name, p.url, p.model = required(d, "name"), url, required(d, "model")
+        if d.get("key"):
+            p.key = cipher.encrypt(d["key"].strip().encode()).decode()
+        p.save()
+    elif action == "test":
+        chat(item(Provider), "Reply with OK.", "ping")
+    elif action == "bindings":
+        with transaction.atomic():
+            for task in PROMPTS:
+                b = d[task]
+                if not b.get("provider"):
+                    own(Binding).filter(task=task).delete()
+                else:
+                    Binding.objects.update_or_create(
+                        owner=user,
+                        task=task,
+                        defaults={
+                            "provider": own(Provider).get(id=b["provider"]),
+                            "prompt": b["prompt"],
+                        },
+                    )
+    elif action == "feed":
+        f = item(Feed) if d.get("id") else Feed(owner=user)
+        original_criteria = f.criteria
+        f.name, f.query, f.criteria = (
+            required(d, "name"),
+            required(d, "query"),
+            d["criteria"].strip(),
+        )
+        f.hour = int(d["hour"])
+        f.sources = [s for s in SOURCES if s in d["sources"]]
+        if not f.sources or not 0 <= f.hour <= 23:
+            raise ValueError("请选择来源和订阅时间")
+        if f.criteria and not own(Binding).filter(task="screen").exists():
+            raise ValueError("请先绑定 AI 筛选模型，或将筛选要求留空")
+        with transaction.atomic():
+            f.save()
+            if original_criteria != f.criteria:
+                for match in f.match_set.select_related("paper").filter(
+                    paper__inbox=True
+                ):
+                    match.rating = "待确认"
+                    match.reason = ""
+                    match.save(update_fields=["rating", "reason"])
+                    if f.criteria:
+                        enqueue(user, "screen", match.paper, f)
+    elif action == "toggle":
+        f = item(Feed)
+        f.enabled = not f.enabled
+        f.save(update_fields=["enabled"])
+    elif action == "sync":
+        enqueue(user, "sync", feed=item(Feed))
+    elif action == "retry":
+        j = item(Job)
+        if j.state != "failed":
+            raise ValueError("任务无法重试")
+        enqueue(user, j.kind, j.paper, j.feed)
+    else:
+        raise ValueError("不支持此操作")
+    return {}
+
+
+@never_cache
+@require_POST
+def api(request, action):
+    try:
+        d = (
+            request.POST
+            if request.content_type == "multipart/form-data"
+            else json.loads(request.body)
+        )
+        return JsonResponse(action_for(request, d, action))
+    except PermissionError:
+        return JsonResponse({"error": "请重新登录"}, status=401)
+    except (ObjectDoesNotExist, IntegrityError):
+        message = "记录不存在、已经重复或不可访问"
+    except ValidationError:
+        message = "请检查用户名或链接格式"
+    except Exception as e:
+        message = error_message(e)
+    return JsonResponse({"error": message}, status=400)
+
+
+@never_cache
+def pdf(request, pk):
+    if not request.user.is_authenticated:
+        raise Http404
+    p = Paper.objects.filter(owner=request.user, id=pk).first()
+    if not p or not p.file or not p.file.storage.exists(p.file.name):
+        raise Http404
+    Paper.objects.filter(pk=pk).update(opened=timezone.now())
+    return FileResponse(
+        p.file.open(), content_type="application/pdf", filename=p.title[:140] + ".pdf"
+    )
+
+
+@ensure_csrf_cookie
+@never_cache
+def index(request):
+    return FileResponse(
+        (settings.BASE / "dist/index.html").open("rb"), content_type="text/html"
+    )
+
+
+urlpatterns = [
+    path("", index),
+    path("api/<str:action>", api),
+    path("pdf/<int:pk>", pdf),
+]

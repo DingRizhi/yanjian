@@ -1,0 +1,15 @@
+[Unit]
+Description=Yanjian subscriptions and background jobs
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/codes/yanjian
+EnvironmentFile=-%h/codes/yanjian/data/service.env
+ExecStart=%h/codes/yanjian/.venv/bin/python manage.py worker
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
