@@ -2,6 +2,9 @@
 
 import html
 import re
+from datetime import timedelta
+from django.utils import timezone
+from .ranking import grades
 from urllib.parse import quote
 import requests
 from defusedxml import ElementTree as ET
@@ -22,7 +25,7 @@ def clean(value):
     return " ".join(html.unescape(re.sub("<[^>]+>", " ", value or "")).split())
 
 
-def arxiv(query, by_id=False):
+def arxiv(query, by_id=False, limit=10, since=None, published=False):
     terms = re.findall(r'"[^"]+"|\S+', query)
     opts = (
         {"id_list": query}
@@ -33,8 +36,12 @@ def arxiv(query, by_id=False):
             "sortOrder": "descending",
         }
     )
+    if since and not by_id:
+        opts[
+            "search_query"
+        ] += f" AND submittedDate:[{since:%Y%m%d}0000 TO {timezone.localdate():%Y%m%d}2359]"
     root = ET.fromstring(
-        get("https://export.arxiv.org/api/query", max_results=10, **opts).content
+        get("https://export.arxiv.org/api/query", max_results=limit, **opts).content
     )
     result = []
     for item in root.findall("{*}entry"):
@@ -58,11 +65,23 @@ def arxiv(query, by_id=False):
     return result
 
 
-def openalex(query):
+def openalex(query, limit=10, since=None, published=False):
+    filters = ["to_publication_date:" + timezone.localdate().isoformat()]
+    if since:
+        filters.append("from_publication_date:" + since.isoformat())
+    if published:
+        filters.extend(
+            [
+                "type:article|review",
+                "primary_location.source.type:journal|conference",
+                "is_retracted:false",
+            ]
+        )
     items = get(
         "https://api.openalex.org/works",
         search=query,
-        per_page=10,
+        per_page=limit,
+        filter=",".join(filters),
         sort="publication_date:desc",
     ).json()["results"]
     result = []
@@ -75,6 +94,17 @@ def openalex(query):
             )
         )
         place = item.get("primary_location") or {}
+        venue = place.get("source") or {}
+        formal = (
+            item.get("type") in ("article", "review")
+            and not item.get("is_retracted")
+            and venue.get("type") in ("journal", "conference")
+            and (
+                place.get("is_published") is True
+                or place.get("version") == "publishedVersion"
+            )
+        )
+        name = venue.get("display_name") or "OpenAlex"
         result.append(
             dict(
                 title=item.get("title") or "",
@@ -86,7 +116,9 @@ def openalex(query):
                 ),
                 date=item.get("publication_date") or "",
                 doi=(item.get("doi") or "").removeprefix("https://doi.org/"),
-                source=(place.get("source") or {}).get("display_name") or "OpenAlex",
+                source=name,
+                published=formal,
+                ranks=grades(name, venue.get("issn") or []) if formal else [],
                 url=place.get("landing_page_url") or item["id"],
                 pdf=(item.get("best_oa_location") or {}).get("pdf_url") or "",
             )
@@ -94,15 +126,24 @@ def openalex(query):
     return result
 
 
-def pubmed(query):
+def pubmed(query, limit=10, since=None, published=False):
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
     ids = get(
         base + "esearch.fcgi",
         db="pubmed",
-        term=query,
+        term=f"({query}) NOT preprint[pt]" if published else query,
         retmode="json",
-        retmax=10,
+        retmax=limit,
         sort="pub date",
+        **(
+            {
+                "datetype": "pdat",
+                "mindate": since.strftime("%Y/%m/%d"),
+                "maxdate": timezone.localdate().strftime("%Y/%m/%d"),
+            }
+            if since
+            else {}
+        ),
     ).json()["esearchresult"]["idlist"]
     if not ids:
         return []
@@ -112,6 +153,24 @@ def pubmed(query):
         a = entry.find("./MedlineCitation/Article")
         pmid = entry.findtext(".//PMID")
         pmc = entry.findtext(".//ArticleId[@IdType='pmc']")
+        types = {node.text for node in a.findall("PublicationTypeList/PublicationType")}
+        name = a.findtext("Journal/Title", "PubMed")
+        status = entry.findtext("./PubmedData/PublicationStatus", "")
+        formal = (
+            status in ("ppublish", "epublish", "aheadofprint")
+            and bool(
+                types
+                & {"Journal Article", "Review", "Systematic Review", "Meta-Analysis"}
+            )
+            and not types
+            & {
+                "Preprint",
+                "Retracted Publication",
+                "Retraction of Publication",
+                "Published Erratum",
+            }
+        )
+        ids = [a.findtext("Journal/ISSN", ""), entry.findtext(".//ISSNLinking", "")]
         result.append(
             dict(
                 title="".join(a.find("ArticleTitle").itertext()),
@@ -126,7 +185,9 @@ def pubmed(query):
                 ),
                 date=a.findtext(".//PubDate/Year", ""),
                 doi=entry.findtext(".//ArticleId[@IdType='doi']", ""),
-                source=a.findtext("Journal/Title", "PubMed"),
+                source=name,
+                published=formal,
+                ranks=grades(name, ids) if formal else [],
                 url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
                 pdf=f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc}/pdf/" if pmc else "",
             )
@@ -149,6 +210,10 @@ def lookup(identifier):
     if not re.fullmatch(r"10\.\d{4,9}/\S+", doi):
         raise ValueError("请输入 DOI、arXiv 编号或对应链接。其他来源可手动填写。")
     m = get("https://api.crossref.org/works/" + quote(doi, safe="/")).json()["message"]
+    venue = (m.get("container-title") or ["Crossref"])[0]
+    formal = m.get("type") in ("journal-article", "proceedings-article") and bool(
+        m.get("published-online") or m.get("published-print") or m.get("published")
+    )
     return dict(
         title=clean(m["title"][0]),
         authors=", ".join(
@@ -157,7 +222,9 @@ def lookup(identifier):
         ),
         abstract=clean(m.get("abstract")),
         date="-".join(str(x).zfill(2) for x in m["published"]["date-parts"][0]),
-        source=(m.get("container-title") or ["Crossref"])[0],
+        source=venue,
+        published=formal,
+        ranks=grades(venue, m.get("ISSN", [])) if formal else [],
         doi=doi,
         url="https://doi.org/" + doi,
         pdf=next(
@@ -172,3 +239,22 @@ def lookup(identifier):
 
 
 SOURCES = {"arXiv": arxiv, "OpenAlex": openalex, "PubMed": pubmed}
+
+
+def search(source, query, filters):
+    published = filters.get("published", False)
+    if source == "arXiv" and published:
+        return []
+    days = filters.get("days", 0)
+    since = timezone.localdate() - timedelta(days=days - 1) if days else None
+    ranks = set(filters.get("ranks", []))
+    limit = filters.get("limit", 10)
+    rows = SOURCES[source](
+        query, limit=100 if ranks else limit, since=since, published=published
+    )
+    return [
+        p
+        for p in rows
+        if (not published or p.get("published"))
+        and (not ranks or ranks.intersection(p.get("ranks", [])))
+    ][:limit]

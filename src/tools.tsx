@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Advanced } from "./advanced";
 import {
   Plus,
   Play,
@@ -13,7 +14,7 @@ import {
   api,
   errorText,
   format,
-  sources,
+  ranks,
   tasks,
   safeLink,
   type State,
@@ -29,7 +30,31 @@ export type ToolsProps = {
   toast: (v: string) => void;
   go: (page: string) => void;
 };
+const instructions: Record<string, [string, string]> = {
+  title: [
+    "新文献入库时生成中文标题，和原文放在同一格。",
+    "保留 MRI、fMRI 和模型缩写。",
+  ],
+  summary: [
+    "有摘要时生成 100 字内的中文速览，方便在列表中浏览。",
+    "优先概括研究问题、方法和主要结果。",
+  ],
+  translation: [
+    "有原文摘要时生成完整译文，点击列表里的「中文摘要」查看。",
+    "保留数据集名称、数值、单位和统计符号。",
+  ],
+  screen: [
+    "仅在订阅填写 AI 筛选要求后生效，给出相关性等级和理由。",
+    "优先关注有临床验证的脑影像研究，并指出入选理由。",
+  ],
+};
 function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
+  const [draft, setDraft] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      state.bindings.map((b) => [b.task, String(b.provider_id)]),
+    ),
+  );
+  const [choice, choose] = useState(String(state.models[0]?.id || ""));
   return (
     <form
       className="bindings"
@@ -45,37 +70,81 @@ function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
         await run("bindings", mapping, "任务配置已保存");
       }}
     >
-      <h3>任务分配</h3>
+      <h3>选择哪些任务自动使用 AI</h3>
       <p className="hint">
-        启用后，新论文将自动执行已绑定的任务。模型服务会收到相应的论文标题、摘要或筛选条件。
+        {state.models.length
+          ? "先测试上方连接，选择模型后点击「保存任务配置」。关闭的任务不会自动调用。"
+          : "先添加一个模型并测试连接，再为下面的任务选择模型。"}{" "}
+        已有文献可在列表中勾选后手动处理。
       </p>
+      {!!state.models.length && (
+        <div className="row quick-fill">
+          <select
+            value={choice}
+            onChange={(e) => choose(e.target.value)}
+            aria-label="统一使用的模型"
+          >
+            {state.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} · {m.model}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() =>
+              setDraft(
+                Object.fromEntries(Object.keys(tasks).map((k) => [k, choice])),
+              )
+            }
+          >
+            填入全部四项
+          </button>
+        </div>
+      )}
       {Object.entries(tasks).map(([task, name]) => {
         const b = state.bindings.find((b) => b.task === task);
         return (
           <div className="binding" key={task}>
-            <label>
-              {name}
-              <select name={task} defaultValue={b?.provider_id || ""}>
-                <option value="">关闭</option>
-                {state.models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} · {m.model}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div>
+              <b>{name}</b>
+              <p>{instructions[task][0]}</p>
+            </div>
+            <select
+              name={task}
+              aria-label={name}
+              value={draft[task] || ""}
+              onChange={(e) => setDraft({ ...draft, [task]: e.target.value })}
+            >
+              <option value="">关闭</option>
+              {state.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} · {m.model}
+                </option>
+              ))}
+            </select>
             <details>
-              <summary>补充提示词</summary>
-              <textarea
-                aria-label={name + "提示词"}
-                name={task + "Prompt"}
-                defaultValue={b?.prompt}
-              />
+              <summary>默认提示词与示例</summary>
+              <p>默认指令　{state.prompts[task]}</p>
+              <label>
+                补充要求（选填，留空使用默认指令）
+                <textarea
+                  placeholder={"例如，" + instructions[task][1]}
+                  aria-label={name + "提示词"}
+                  name={task + "Prompt"}
+                  defaultValue={b?.prompt}
+                />
+              </label>
             </details>
           </div>
         );
       })}
-      <button className="primary">保存任务配置</button>
+      <p className="hint">
+        启用后会将相应的标题、摘要或筛选条件发给模型服务，按服务商规则计费。
+      </p>
+      <button className="primary" disabled={!state.models.length}>
+        保存任务配置
+      </button>
     </form>
   );
 }
@@ -168,7 +237,11 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
             </div>
           </div>
         ))}
-        <BindingForm state={state} run={run} />
+        <BindingForm
+          key={state.models.map((m) => m.id).join(",")}
+          state={state}
+          run={run}
+        />
       </section>
     );
   if (page === "订阅管理")
@@ -192,21 +265,34 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                   : "已暂停"}
               </p>
               {f.criteria && <p>筛选要求　{f.criteria}</p>}
+              <p>
+                {f.filters.published ? "仅已发表 · " : ""}
+                {f.filters.ranks?.map((r) => ranks[r]).join(" 或 ")}{" "}
+                {f.filters.days ? "近 " + f.filters.days + " 天 · " : ""}每源{" "}
+                {f.filters.limit || 10} 篇 ·{" "}
+                {f.filters.retention
+                  ? f.filters.retention + " 天后清理未处理候选"
+                  : "永久保留"}
+              </p>
               <p>{f.last ? format(f.last) + " · " + f.note : "尚未执行"}</p>
             </div>
             <div className="row">
               <button
-                disabled={state.jobs.some(
-                  (j) =>
-                    j.feed_id === f.id &&
-                    j.kind === "sync" &&
-                    ["queued", "running"].includes(j.state),
-                )}
+                disabled={!!f.sync_state}
                 onClick={() => run("sync", { id: f.id }, "已加入检索队列")}
               >
-                <RotateCw />
-                立即运行
+                <RotateCw className={f.sync_state ? "spin" : ""} />
+                {f.sync_state === "queued"
+                  ? "排队中"
+                  : f.sync_state === "running"
+                    ? "检索中"
+                    : "立即检索"}
               </button>
+              {f.last && (
+                <button className="link" onClick={() => go("订阅收件箱")}>
+                  查看收件箱
+                </button>
+              )}
               <button
                 className="icon"
                 title={f.enabled ? "暂停" : "启用"}
@@ -236,12 +322,13 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
             setPending(true);
             setResults(null);
             try {
+              const form = new FormData(e.currentTarget);
               setResults(
                 (
-                  await api(
-                    "search",
-                    Object.fromEntries(new FormData(e.currentTarget)),
-                  )
+                  await api("search", {
+                    ...Object.fromEntries(form),
+                    ranks: form.getAll("ranks"),
+                  })
                 ).results,
               );
             } catch (e) {
@@ -251,11 +338,7 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
             }
           }}
         >
-          <select name="source" aria-label="来源">
-            {sources.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
+          <Advanced />
           <input
             name="query"
             placeholder="输入英文关键词，检索近期论文"
@@ -284,6 +367,7 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                 </a>
                 <p>
                   {p.source} · {p.date}
+                  {p.ranks?.map((r) => " · " + ranks[r])}
                 </p>
                 <details>
                   <summary>查看摘要</summary>

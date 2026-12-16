@@ -16,7 +16,8 @@ from django.views.decorators.http import require_POST
 from .management.commands.invite import issue
 from .models import Folder, Paper, Feed, Job, Provider, Invite, Binding
 from .network import cipher, chat, MAX_PDF
-from .sources import lookup, SOURCES
+from .sources import lookup, SOURCES, search
+from .ranking import options, grades
 from .tasks import (
     PROMPTS,
     FIELDS,
@@ -99,7 +100,17 @@ def snapshot(user):
     for p in own(Paper).order_by("-id").prefetch_related("folders", "match_set__feed"):
         item = {
             k: getattr(p, k)
-            for k in TEXT + ["id", "inbox", "star", "opened", "status", "created"]
+            for k in TEXT
+            + [
+                "id",
+                "inbox",
+                "star",
+                "opened",
+                "status",
+                "created",
+                "published",
+                "ranks",
+            ]
         }
         item.update(
             saved=bool(p.file),
@@ -111,12 +122,21 @@ def snapshot(user):
         )
         papers.append(item)
     jobs = own(Job)
+    feeds = list(own(Feed).values())
+    active = dict(
+        jobs.filter(kind="sync", state__in=["queued", "running"]).values_list(
+            "feed_id", "state"
+        )
+    )
+    for feed in feeds:
+        feed["sync_state"] = active.get(feed["id"])
     return dict(
         user=user.username,
         admin=user.is_staff,
+        prompts=PROMPTS,
         papers=papers,
         folders=list(own(Folder).values("id", "name", "parent_id")),
-        feeds=list(own(Feed).values()),
+        feeds=feeds,
         models=list(own(Provider).values("id", "name", "url", "model")),
         bindings=list(own(Binding).values("task", "provider_id", "prompt")),
         jobs=list(
@@ -148,6 +168,9 @@ def edit_paper(user, d):
             validate_url(data[field])
     if d.get("id"):
         p = Paper.objects.get(owner=user, pk=d["id"])
+        if p.source != data["source"] or p.doi != data["doi"]:
+            p.published = False
+            p.ranks = []
         for k, v in data.items():
             setattr(p, k, v)
         p.uid = uid(data)
@@ -158,7 +181,14 @@ def edit_paper(user, d):
             p.inbox = False
             p.save(update_fields=["inbox"])
             return {"id": p.pk, "duplicate": True}
-        p = Paper.objects.create(owner=user, uid=uid(data), **data)
+        formal = d.get("published") is True
+        p = Paper.objects.create(
+            owner=user,
+            uid=uid(data),
+            published=formal,
+            ranks=grades(data["source"]) if formal else [],
+            **data
+        )
         enrich(p)
     return {"id": p.pk}
 
@@ -229,7 +259,7 @@ def action_for(request, d, action):
     elif action == "lookup":
         return lookup(required(d, "identifier"))
     elif action == "search":
-        return {"results": SOURCES[d["source"]](required(d, "query"))}
+        return {"results": search(d["source"], required(d, "query"), options(d))}
     elif action == "paper":
         return edit_paper(user, d)
     elif action == "bulk":
@@ -261,15 +291,19 @@ def action_for(request, d, action):
                 action
             ]
         ).delete()
-    elif action == "model":
+    elif action in ("model", "test-draft"):
         p = item(Provider) if d.get("id") else Provider(owner=user)
         url = required(d, "url").rstrip("/")
         validate_url(url)
         if p.pk and p.url != url and not d.get("key") and p.key:
             raise ValueError("变更服务地址请重新输入 API Key")
-        p.name, p.url, p.model = required(d, "name"), url, required(d, "model")
+        p.url, p.model = url, required(d, "model")
         if d.get("key"):
             p.key = cipher.encrypt(d["key"].strip().encode()).decode()
+        if action == "test-draft":
+            chat(p, "Reply with OK.", "ping")
+            return {}
+        p.name = required(d, "name")
         p.save()
     elif action == "test":
         chat(item(Provider), "Reply with OK.", "ping")
@@ -298,12 +332,19 @@ def action_for(request, d, action):
         )
         f.hour = int(d["hour"])
         f.sources = [s for s in SOURCES if s in d["sources"]]
+        f.filters = options(d)
+        if f.filters["published"]:
+            f.sources = [s for s in f.sources if s != "arXiv"]
         if not f.sources or not 0 <= f.hour <= 23:
             raise ValueError("请选择来源和订阅时间")
         if f.criteria and not own(Binding).filter(task="screen").exists():
             raise ValueError("请先绑定 AI 筛选模型，或将筛选要求留空")
         with transaction.atomic():
+            if f.pk and own(Job).filter(kind="sync", feed=f, state="running").exists():
+                raise ValueError("此订阅正在检索，请等本次检索结束再保存")
             f.save()
+            if d.get("sync_now") is True:
+                enqueue(user, "sync", feed=f)
             if original_criteria != f.criteria:
                 for match in f.match_set.select_related("paper").filter(
                     paper__inbox=True

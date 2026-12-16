@@ -1,5 +1,13 @@
 export type Folder = { id: number; name: string; parent_id: number | null };
 export type Feed = {
+  filters: {
+    published?: boolean;
+    ranks?: string[];
+    limit?: number;
+    days?: number;
+    retention?: number;
+  };
+  sync_state: "queued" | "running" | null;
   id: number;
   name: string;
   query: string;
@@ -12,6 +20,8 @@ export type Feed = {
 };
 export type Model = { id: number; name: string; url: string; model: string };
 export type Paper = {
+  published?: boolean;
+  ranks?: string[];
   id: number;
   title: string;
   zh: string;
@@ -47,6 +57,7 @@ export type Job = {
   tokens: number;
 };
 export type State = {
+  prompts: Record<string, string>;
   user: string;
   admin: boolean;
   folders: Folder[];
@@ -75,6 +86,11 @@ export const tasks: Record<string, string> = {
   screen: "订阅筛选",
 };
 export const sources = ["arXiv", "PubMed", "OpenAlex"];
+export const ranks: Record<string, string> = {
+  ccf: "CCF A",
+  cas: "中科院大类一区",
+  jcr: "JCR Q1",
+};
 export const statuses = ["待读", "在读", "已读"];
 export const format = (value: string) =>
   new Date(value).toLocaleString("zh-CN", {

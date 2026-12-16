@@ -20,6 +20,21 @@ MAX_PDF = 64 * 1024 * 1024
 
 
 def request(url, payload=None, key="", redirects=4):
+    try:
+        return send(url, payload, key, redirects)
+    except socket.gaierror:
+        raise ValueError(
+            "服务器无法解析域名，请检查服务地址或服务器的 DNS 和代理。"
+        ) from None
+    except urllib3.exceptions.SSLError:
+        raise ValueError("无法验证 HTTPS 证书，请检查服务域名和证书。") from None
+    except urllib3.exceptions.ReadTimeoutError:
+        raise ValueError("等待服务响应超时，请稍后重试。") from None
+    except urllib3.exceptions.HTTPError:
+        raise ValueError("无法连接服务，请检查服务器网络、代理和端口。") from None
+
+
+def send(url, payload, key, redirects):
     parts = urlsplit(url)
     host = parts.hostname
     local = (
@@ -38,13 +53,20 @@ def request(url, payload=None, key="", redirects=4):
     if payload is not None and not local and parts.scheme != "https":
         raise ValueError("外部模型必须通过 HTTPS 连接")
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    address = addresses[0][4][0]
-    ip = ipaddress.ip_address(address)
-    if not local and (
-        not ip.is_global or ip.is_multicast or getattr(ip, "ipv4_mapped", None)
-    ):
-        raise ValueError("仅支持公网地址或管理员指定的本地模型")
+    proxied = (
+        payload is not None
+        and settings.MODEL_PROXY
+        and parts.scheme == "https"
+        and parts.netloc.lower() in settings.MODEL_PROXY_HOSTS
+    )
+    if not proxied:
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        address = min(addresses, key=lambda row: row[0] != socket.AF_INET)[4][0]
+        ip = ipaddress.ip_address(address)
+        if not local and (
+            not ip.is_global or ip.is_multicast or getattr(ip, "ipv4_mapped", None)
+        ):
+            raise ValueError("仅支持公网地址或管理员指定的本地模型")
     headers = {
         "Host": parts.netloc,
         "User-Agent": "Yanjian/0.1",
@@ -56,7 +78,9 @@ def request(url, payload=None, key="", redirects=4):
         headers["Content-Type"] = "application/json"
         if key:
             headers["Authorization"] = "Bearer " + key
-    if parts.scheme == "https":
+    if proxied:
+        pool = urllib3.ProxyManager(settings.MODEL_PROXY)
+    elif parts.scheme == "https":
         pool = urllib3.HTTPSConnectionPool(
             address, port, server_hostname=host, assert_hostname=host
         )
@@ -68,7 +92,7 @@ def request(url, payload=None, key="", redirects=4):
     with pool:
         res = pool.urlopen(
             "POST" if body else "GET",
-            path,
+            url if proxied else path,
             headers=headers,
             body=body,
             redirect=False,
@@ -86,6 +110,18 @@ def request(url, payload=None, key="", redirects=4):
                     urljoin(url, res.headers["Location"]), redirects=redirects - 1
                 )
             if res.status != 200:
+                if payload is not None:
+                    errors = {
+                        400: "请核对模型 ID 和 Chat Completions 兼容性",
+                        401: "API Key 无效或已过期",
+                        403: "当前密钥没有访问权限",
+                        404: "请核对基础地址和模型 ID",
+                        429: "请求过于频繁或配额已用完",
+                    }
+                    raise ValueError(
+                        f"模型服务返回 HTTP {res.status}，"
+                        + errors.get(res.status, "请稍后重试")
+                    )
                 raise ValueError(f"上游返回 HTTP {res.status}，请检查地址、权限或配额")
             limit = MAX_PDF if payload is None else 2 * 1024 * 1024
             data = res.read(limit + 1, decode_content=False)

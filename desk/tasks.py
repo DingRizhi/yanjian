@@ -5,9 +5,10 @@ from datetime import timedelta
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.utils import timezone
-from .models import Job, Match, Paper, Binding, Feed
+from .models import Job, Match, Paper, Binding, Feed, ExpiredMatch
 from .network import chat, request, MAX_PDF
-from .sources import SOURCES
+from .sources import search
+from django.db.models import Case, When, Value
 
 PROMPTS = {
     "title": "将论文标题准确翻译为简体中文，保留专业缩写。只输出译文。",
@@ -83,7 +84,10 @@ def store_pdf(paper, data):
 
 @transaction.atomic
 def accept(feed, data):
-    if not data["title"]:
+    if (
+        not data["title"]
+        or ExpiredMatch.objects.filter(feed=feed, uid=uid(data)).exists()
+    ):
         return 0
     paper = find_paper(feed.owner, data)
     if not paper:
@@ -92,6 +96,11 @@ def accept(feed, data):
         )
     else:
         fields = []
+        if data.get("published") and not paper.published:
+            for key in ("published", "ranks", "source", "date", "url"):
+                if data.get(key):
+                    setattr(paper, key, data[key])
+                    fields.append(key)
         for key in ("abstract", "pdf", "doi", "authors", "url"):
             if not getattr(paper, key) and data.get(key):
                 setattr(paper, key, data[key])
@@ -112,9 +121,9 @@ def sync_feed(feed):
     failures = 0
     for name in feed.sources:
         try:
-            rows = SOURCES[name](feed.query)
+            rows = search(name, feed.query, feed.filters)
             count = sum(accept(feed, row) for row in rows)
-            notes.append(f"{name} 新匹配 {count} 篇")
+            notes.append(f"{name} 匹配 {len(rows)} 篇，新增 {count} 篇")
         except Exception as exc:
             failures += 1
             notes.append(f"{name} 失败 · {error_message(exc)}")
@@ -179,8 +188,40 @@ def run(job):
     return "已生成" if saved else "内容已更改，已保留手动编辑"
 
 
+def expire_candidates(now):
+    feeds = Feed.objects.exclude(filters={})
+    for feed in feeds:
+        days = feed.filters.get("retention", 0)
+        if not days:
+            continue
+        with transaction.atomic():
+            matches = (
+                Match.objects.filter(
+                    feed=feed,
+                    received__lte=now - timedelta(days=days),
+                    paper__owner=feed.owner,
+                    paper__inbox=True,
+                    paper__star=False,
+                    paper__notes="",
+                    paper__file="",
+                    paper__status="待读",
+                    paper__opened=None,
+                    paper__folders__isnull=True,
+                )
+                .exclude(paper__job__state__in=["queued", "running"])
+                .select_related("paper")[:200]
+            )
+            for match in list(matches):
+                paper = match.paper
+                ExpiredMatch.objects.get_or_create(feed=feed, uid=paper.uid)
+                match.delete()
+                if not paper.match_set.exists():
+                    paper.delete()
+
+
 def schedule():
     now = timezone.localtime()
+    expire_candidates(now)
     for feed in Feed.objects.filter(enabled=True, hour__lte=now.hour):
         if not feed.last or timezone.localtime(feed.last).date() < now.date():
             enqueue(feed.owner, "sync", feed=feed)
@@ -189,7 +230,8 @@ def schedule():
 
 def process_one():
     with transaction.atomic():
-        job = Job.objects.filter(state="queued").order_by("id").first()
+        priority = Case(When(kind="sync", then=Value(0)), default=Value(1))
+        job = Job.objects.filter(state="queued").order_by(priority, "id").first()
         if not job:
             return False
         job.state = "running"

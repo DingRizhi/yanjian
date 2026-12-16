@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { Advanced } from "./advanced";
 import {
   BookOpen,
   ArrowRight,
@@ -11,7 +12,6 @@ import {
   api,
   fields,
   errorText,
-  sources,
   type State,
   type Dialog,
   type Paper,
@@ -190,6 +190,26 @@ export function Editor({
     [revision, setRevision] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [savedId, setSavedId] = useState(id);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  async function testDraft(form: HTMLFormElement) {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      await api("test-draft", { ...fields(form), id });
+      setTestResult({
+        ok: true,
+        text: "连接成功，模型已返回有效回复。点击保存后即可分配任务。",
+      });
+    } catch (e) {
+      setTestResult({ ok: false, text: errorText(e) });
+    } finally {
+      setTesting(false);
+    }
+  }
   const titles: Record<string, string> = {
     folder: "分类",
     model: "模型连接",
@@ -213,6 +233,18 @@ export function Editor({
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
+    const immediate =
+      (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ===
+      "sync";
+    if (
+      kind === "feed" &&
+      Number(data.get("retention")) > 0 &&
+      Number(data.get("retention")) !== feed?.filters.retention &&
+      !confirm(
+        "启用后，已有和新收到的未处理候选都会按保留天数自动删除。确认使用此期限？",
+      )
+    )
+      return;
     setBusy(true);
     try {
       if (kind === "paper" || kind === "upload") {
@@ -221,6 +253,10 @@ export function Editor({
         if (kind === "paper") {
           const result = await api("paper", {
             ...Object.fromEntries(data),
+            published:
+              paper.published &&
+              data.get("source") === paper.source &&
+              data.get("doi") === (paper.doi || ""),
             id: pk,
           });
           pk = result.id;
@@ -242,8 +278,14 @@ export function Editor({
       } else if (
         await run(
           kind,
-          { ...Object.fromEntries(data), id, sources: data.getAll("sources") },
-          "已保存",
+          {
+            ...Object.fromEntries(data),
+            id,
+            sources: data.getAll("sources"),
+            ranks: data.getAll("ranks"),
+            sync_now: immediate,
+          },
+          immediate ? "订阅已保存，已加入检索队列" : "已保存",
         )
       )
         close();
@@ -268,9 +310,9 @@ export function Editor({
     <Modal
       title={(id || kind === "password" ? "编辑" : "添加") + titles[kind]}
       close={close}
-      wide={kind === "paper"}
+      wide={kind === "paper" || kind === "feed"}
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} onInput={() => setTestResult(null)}>
         {kind === "folder" && (
           <>
             <label>
@@ -385,21 +427,7 @@ export function Editor({
                 placeholder="例如 brain MRI synthesis"
               />
             </label>
-            <div className="row">
-              {sources.map((s) => (
-                <label className="check" key={s}>
-                  <input
-                    type="checkbox"
-                    name="sources"
-                    value={s}
-                    defaultChecked={
-                      feed ? feed.sources.includes(s) : s === "arXiv"
-                    }
-                  />
-                  {s}
-                </label>
-              ))}
-            </div>
+            <Advanced feed={feed} subscription />
             <label>
               每天执行时间（北京时间）
               <select name="hour" defaultValue={feed?.hour ?? 8}>
@@ -420,8 +448,8 @@ export function Editor({
               />
             </label>
             <p className="hint">
-              每个来源取最近 10
-              条结果并去重。填写筛选要求前，请在模型管理中绑定订阅筛选模型。
+              例：优先关注临床变量生成 MRI
+              的研究，排除单纯分割。留空仅使用检索条件，填写前请在模型管理中启用订阅筛选。
             </p>
           </>
         )}
@@ -522,6 +550,24 @@ export function Editor({
             />
           </label>
         )}
+        {kind === "model" && (
+          <div className="draft-test">
+            <button
+              type="button"
+              disabled={testing || busy}
+              onClick={(e) => testDraft(e.currentTarget.form!)}
+            >
+              {testing ? "连接测试中…" : "测试连接"}
+            </button>
+            <span
+              className={testResult && !testResult.ok ? "danger" : "hint"}
+              role="status"
+            >
+              {testResult?.text ||
+                "发一条简短测试消息，验证地址、密钥和模型。可在保存前测试。"}
+            </span>
+          </div>
+        )}
         <footer>
           {id && ["folder", "feed", "model"].includes(kind) && (
             <button
@@ -543,11 +589,19 @@ export function Editor({
           <button type="button" onClick={close}>
             取消
           </button>
+          {kind === "feed" && <button disabled={busy}>仅保存</button>}
           <button
+            value={kind === "feed" ? "sync" : "save"}
             className="primary"
-            disabled={busy || (kind === "upload" && !file)}
+            disabled={busy || testing || (kind === "upload" && !file)}
           >
-            {busy ? <LoaderCircle className="spin" /> : "保存"}
+            {busy ? (
+              <LoaderCircle className="spin" />
+            ) : kind === "feed" ? (
+              "保存并立即检索"
+            ) : (
+              "保存"
+            )}
           </button>
         </footer>
       </form>

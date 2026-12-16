@@ -38,6 +38,7 @@ import {
   api,
   errorText,
   statuses,
+  ranks,
   tasks,
   safeLink,
   example,
@@ -174,6 +175,7 @@ function Desk({
   const [page, setPage] = useState(library[0]),
     [dialog, edit] = useState<Dialog | null>(null);
   const [search, query] = useState(""),
+    [rank, setRank] = useState(""),
     [status, filter] = useState(""),
     [order, sort] = useState("添加时间"),
     [offset, jump] = useState(0);
@@ -213,6 +215,7 @@ function Desk({
   function go(name: string) {
     setPage(name);
     query("");
+    setRank("");
     filter("");
     select([]);
     jump(0);
@@ -275,6 +278,8 @@ function Desk({
   const filtered = s.papers.filter(
     (p) =>
       inView(p, page) &&
+      (!rank ||
+        (rank === "published" ? p.published : p.ranks?.includes(rank))) &&
       (!status
         ? inbox
           ? !low(p)
@@ -364,6 +369,9 @@ function Desk({
             </a>
             <p title={p.authors}>{p.authors}</p>
             <div className="chips">
+              {p.ranks?.map((r) => (
+                <span key={r}>{ranks[r]}</span>
+              ))}
               {p.folders.map((id) => (
                 <button key={id} onClick={() => go("#" + id)}>
                   {s.folders.find((f) => f.id === id)?.name}
@@ -670,6 +678,23 @@ function Desk({
                     : statuses
                   ).map((st) => (
                     <option key={st}>{st}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="发表与分级"
+                  value={rank}
+                  onChange={(e) => {
+                    setRank(e.target.value);
+                    select([]);
+                    jump(0);
+                  }}
+                >
+                  <option value="">全部级别</option>
+                  <option value="published">仅已发表</option>
+                  {Object.entries(ranks).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
                   ))}
                 </select>
                 <select

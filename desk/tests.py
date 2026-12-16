@@ -11,6 +11,89 @@ from .tasks import accept, process_one, store_pdf
 
 
 class DeskTests(TestCase):
+    @patch("desk.views.chat", return_value=("OK", 2))
+    def test_draft_does_not_save(self, chat):
+        args = dict(url="https://example.org/v1", model="model-id", key="secret")
+        self.assertEqual(self.post("test-draft", **args).status_code, 200)
+        self.assertFalse(Provider.objects.exists())
+        self.post("model", name="Private", **args)
+        p = Provider.objects.get()
+        self.assertEqual(
+            self.post(
+                "test-draft",
+                id=p.pk,
+                url="https://example.net/v1",
+                model="other",
+                key="",
+            ).status_code,
+            400,
+        )
+        self.assertEqual(chat.call_count, 1)
+
+    def test_expiry_and_shared_inbox(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from .tasks import expire_candidates
+
+        self.feed.criteria = ""
+        self.feed.filters = {"retention": 7}
+        self.feed.save()
+        other = Feed.objects.create(owner=self.a, name="other", query="brain")
+        accept(self.feed, self.data)
+        accept(other, self.data)
+        for field, value in [
+            ("notes", "my note"),
+            ("star", True),
+            ("inbox", False),
+            ("opened", timezone.now()),
+            ("file", "saved.pdf"),
+        ]:
+            accept(self.feed, {"title": field})
+            Paper.objects.filter(title=field).update(**{field: value})
+        accept(self.feed, {"title": "expired"})
+        expire_candidates(timezone.now() + timedelta(days=8))
+        self.assertEqual(Paper.objects.count(), 6)
+        self.assertEqual(accept(self.feed, {"title": "expired"}), 0)
+        self.assertTrue(Match.objects.filter(feed=other).exists())
+        self.assertFalse(Paper.objects.filter(title="expired").exists())
+
+    @patch.dict(
+        "desk.sources.SOURCES",
+        {
+            "OpenAlex": lambda *args, **kwargs: [
+                {"title": "preprint", "published": False},
+                {"title": "other", "published": True, "ranks": []},
+                {"title": "A", "published": True, "ranks": ["ccf"]},
+                {"title": "Q1", "published": True, "ranks": ["jcr"]},
+            ]
+        },
+    )
+    def test_advanced_immediate_sync(self):
+        from .sources import search
+        from django.conf import settings
+
+        opts = {"published": True, "ranks": ["ccf", "jcr"]}
+        self.assertEqual(
+            [p["title"] for p in search("OpenAlex", "AI", opts)], ["A", "Q1"]
+        )
+        self.assertEqual(search("arXiv", "AI", opts), [])
+        response = self.post(
+            "feed",
+            name="trial",
+            query="brain",
+            sources=["OpenAlex"],
+            criteria="",
+            hour=22,
+            sync_now=True,
+            published=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        feed = Feed.objects.get(name="trial")
+        self.post("sync", id=feed.pk)
+        self.assertEqual(Job.objects.filter(feed=feed).count(), 1)
+        process_one()
+        self.assertEqual(Paper.objects.count(), 3)
+
     def setUp(self):
         self.a = User.objects.create_user("alice")
         self.b = User.objects.create_user("bob")

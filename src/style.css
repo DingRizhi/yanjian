@@ -507,10 +507,9 @@ nav .active:hover,
 }
 .gridrow {
   display: grid;
-  grid-template-columns: 17px minmax(0, 1.25fr) minmax(0, 1fr) minmax(
-      92px,
-      0.43fr
-    ) 121px;
+  grid-template-columns:
+    17px minmax(0, 1.25fr) minmax(0, 1fr) minmax(92px, 0.43fr)
+    121px;
   align-items: start;
   gap: clamp(12px, 1.65vw, 30px);
   padding: 20px 13px;
@@ -788,16 +787,63 @@ summary {
 }
 .binding {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 35%);
+  gap: 10px 22px;
   align-items: center;
   padding: 10px 0;
   border-bottom: 1px solid var(--line);
 }
 .binding label {
-  display: grid;
-  grid-template-columns: 85px minmax(0, 1fr);
+  margin-top: 10px;
+}
+.binding details {
+  grid-column: 1/-1;
+}
+.binding p,
+.advanced .hint {
+  margin: 3px 0;
+  font-size: 13px;
+}
+.quick-fill,
+.advanced,
+.draft-test {
+  background: var(--rail);
+  padding: 13px 16px;
+  border-radius: 8px;
+}
+.draft-test {
+  display: flex;
+  gap: 12px;
   align-items: center;
+}
+.quick-fill select {
+  max-width: 100%;
+}
+.advanced summary {
+  font-weight: 600;
+}
+.advanced summary span {
+  font-weight: 400;
+  color: var(--dim);
+  padding-left: 12px;
+}
+.advanced .stack {
+  margin-top: 16px;
+  gap: 11px;
+}
+.lookup .advanced {
+  order: 2;
+  width: 100%;
+  flex-basis: 100%;
+}
+.lookup .advanced input[type="number"] {
+  flex: auto;
+}
+.modal footer {
+  flex-wrap: wrap;
+}
+.binding select {
+  width: 100%;
 }
 .toast {
   position: fixed;
@@ -822,16 +868,14 @@ summary {
 }
 @media (min-width: 1101px) {
   .gridrow {
-    grid-template-columns: 17px minmax(0, var(--title-width)) minmax(
-        0,
-        var(--brief-width)
-      ) minmax(92px, 19fr) 121px;
+    grid-template-columns:
+      17px minmax(0, var(--title-width)) minmax(0, var(--brief-width))
+      minmax(92px, 19fr) 121px;
   }
   .noSource .gridrow {
-    grid-template-columns: 17px minmax(0, var(--title-width)) minmax(
-        0,
-        var(--brief-width)
-      ) 121px;
+    grid-template-columns:
+      17px minmax(0, var(--title-width)) minmax(0, var(--brief-width))
+      121px;
   }
 }
 @media (max-width: 1100px) {
@@ -839,10 +883,9 @@ summary {
     grid-template-columns: 195px minmax(0, 1fr);
   }
   .gridrow {
-    grid-template-columns: 17px minmax(0, var(--title-width)) minmax(
-        0,
-        var(--brief-width)
-      ) 111px;
+    grid-template-columns:
+      17px minmax(0, var(--title-width)) minmax(0, var(--brief-width))
+      111px;
   }
   .source,
   .columns span:nth-of-type(3) {

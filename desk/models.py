@@ -41,6 +41,7 @@ class Feed(Owned):
     name = models.CharField(max_length=100)
     query = models.TextField()
     sources = models.JSONField(default=list)
+    filters = models.JSONField(default=dict)
     criteria = models.TextField(blank=True)
     hour = models.PositiveSmallIntegerField(default=8)
     enabled = models.BooleanField(default=True)
@@ -57,6 +58,8 @@ class Paper(Owned):
     translation = models.TextField(blank=True)
     summary = models.CharField(max_length=100, blank=True)
     source = models.TextField(blank=True)
+    published = models.BooleanField(default=False)
+    ranks = models.JSONField(default=list)
     date = models.CharField(max_length=20, blank=True)
     doi = models.TextField(blank=True)
     url = models.TextField(blank=True)
@@ -75,6 +78,7 @@ class Paper(Owned):
 
 
 class Match(models.Model):
+    received = models.DateTimeField(default=timezone.now)
     paper = models.ForeignKey(Paper, on_delete=models.CASCADE)
     feed = models.ForeignKey(Feed, on_delete=models.CASCADE)
     rating = models.CharField(max_length=20, default="待确认")
@@ -82,6 +86,14 @@ class Match(models.Model):
 
     class Meta:
         unique_together = ("paper", "feed")
+
+
+class ExpiredMatch(models.Model):
+    feed = models.ForeignKey(Feed, on_delete=models.CASCADE)
+    uid = models.TextField()
+
+    class Meta:
+        unique_together = ("feed", "uid")
 
 
 class Job(Owned):
