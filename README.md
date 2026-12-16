@@ -1,17 +1,46 @@
-# 研笺 Yanjian
+# 研笺 · Yanjian
 
-面向个人与小型科研团队的中文文献工作台。每个账号独立管理文献、分类、PDF、笔记、订阅和模型连接。界面使用 React、TypeScript 和 Vite，服务端使用 Django、SQLite WAL、Gunicorn 与单实例后台任务进程。
+研笺是一款面向科研人员和小型课题组的文献阅读与管理工具。你可以按研究方向订阅论文，在同一行浏览中英文标题和百字中文速览，展开摘要，再把值得精读的论文归入个人文献库。
 
-## 首次部署
+> **本项目仅供科研与学习使用，禁止用于任何商业行为。** 禁止销售本项目、提供付费托管服务或将其集成到商业产品中。
+
+**联系邮箱**　[rizhiding@sjtu.edu.cn](mailto:rizhiding@sjtu.edu.cn)
+
+## 主要功能
+
+| 场景 | 功能 |
+| --- | --- |
+| 追踪新论文 | 从 arXiv、PubMed、OpenAlex 检索，按天订阅或立即检索，自动去重 |
+| 筛选候选 | 可限定已发表文献，按 CCF A、中科院大类一区或 JCR Q1 筛选，也可用 AI 判断主题相关性 |
+| 快速阅读 | 同格显示中英文标题，提供 100 字以内的中文速览，支持展开中英文摘要 |
+| 整理论文 | 多级分类、批量归类、收藏、阅读状态、笔记、PDF 下载与在线阅读 |
+| 多人使用 | 邀请注册。每个账号独立管理文献、附件、订阅和模型连接 |
+
+## 第一次使用
+
+1. 在「全部文献」导入示例论文，或在「添加文献」里粘贴 DOI 或 arXiv 链接。
+2. 如需翻译，进入「模型管理」添加兼容 OpenAI 的模型连接。点击「测试连接」，成功后保存。选择「填入全部四项」或逐项选择模型，再点击「保存任务配置」。补充提示词可以留空。
+3. 在「订阅管理」新建订阅。例如检索词填写 `brain MRI`，选择 PubMed 和 OpenAlex，在「高级设置」里选择近 30 天、仅已发表和所需分级，然后点击「保存并立即检索」。
+4. 打开「订阅收件箱」，勾选感兴趣的论文并点击「归类」。已入库的文献会保留在个人文献库中。
+
+## 本地部署
+
+前端采用 React、TypeScript 和 Vite，服务端采用 Django、SQLite WAL 和 Gunicorn。独立的后台进程负责定时检索、PDF 下载和模型调用。
+
+### 安装与初始化
 
 需要 Python 3.10+ 和 Node.js 22.12+。前端可以在另一台机器构建，把 dist/ 同步到服务器的项目根目录。以下命令在项目根目录执行。
 
 ```bash
+git clone https://github.com/DingRizhi/yanjian.git
+cd yanjian
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 npm ci
 npm run build
 .venv/bin/python manage.py migrate
+# 如需按刊会分级筛选，安装分区目录
+.venv/bin/python manage.py rankdata
 .venv/bin/python manage.py invite --first-admin
 ```
 
@@ -26,7 +55,7 @@ npm run build
 
 访问 http://127.0.0.1:8088/ 。默认仅本机访问。可从远端通过 SSH 端口转发访问。将服务提供给多人使用时，建议在 HTTPS 反向代理后运行，设置 YANJIAN_HOSTS 为逗号分隔的实际主机名，并设置 YANJIAN_HTTPS=1。代理应保留 Host 并允许 64 MB 的 PDF 上传。
 
-## systemd 用户服务
+### systemd 用户服务
 
 默认代码目录为 ~/codes/yanjian。可在 data/service.env 设置 YANJIAN_BIND、YANJIAN_HOSTS、YANJIAN_HTTPS。管理员可通过 YANJIAN_LOCAL_MODEL 指定一个允许访问的私有模型基础地址，例如 http://127.0.0.1:11434/v1 。外部模型仅支持 HTTPS。
 
@@ -40,7 +69,7 @@ loginctl enable-linger "$USER"
 
 升级时先备份 data/，再更新依赖、重新构建前端和运行 migrate，最后执行 systemctl --user restart yanjian yanjian-worker。data/secret 用于密钥加密和会话签名，备份时需与数据库及 PDF 一并妥善保存。服务默认只允许启动一个 worker，重启时会恢复未完成的任务。
 
-## 使用
+## 文献、模型与订阅说明
 
 1. 在「添加文献」粘贴 DOI、arXiv 编号或对应链接获取信息，也可以手动填写并上传 PDF。使用「文献检索」可从 arXiv、PubMed、OpenAlex 搜索近期论文。
 2. 勾选一篇或多篇后点击「归类」。每篇论文可加入多个分类，父分类仅列出直接归入的文献。标题指向原始 PDF 或论文主页，下载后的 PDF 在新标签页内阅读。
