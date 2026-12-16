@@ -264,7 +264,32 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                   ? "每天 " + String(f.hour).padStart(2, "0") + ":00"
                   : "已暂停"}
               </p>
-              {f.criteria && <p>筛选要求　{f.criteria}</p>}
+              {f.criteria && (
+                <details>
+                  <summary>查看 AI 筛选要求</summary>
+                  <p>{f.criteria}</p>
+                </details>
+              )}
+              {f.criteria &&
+                !state.bindings.some((b) => b.task === "screen") && (
+                  <div className="row">
+                    <span className="hint">
+                      待绑定模型，候选暂存为「待确认」
+                    </span>
+                    {state.models.length ? (
+                      <button
+                        className="link"
+                        onClick={() => edit({ kind: "feed", id: f.id })}
+                      >
+                        选择筛选模型
+                      </button>
+                    ) : (
+                      <button className="link" onClick={() => go("模型管理")}>
+                        添加模型连接
+                      </button>
+                    )}
+                  </div>
+                )}
               <p>
                 {f.filters.published ? "仅已发表 · " : ""}
                 {f.filters.ranks?.map((r) => ranks[r]).join(" 或 ")}{" "}

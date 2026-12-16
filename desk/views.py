@@ -337,9 +337,17 @@ def action_for(request, d, action):
             f.sources = [s for s in f.sources if s != "arXiv"]
         if not f.sources or not 0 <= f.hour <= 23:
             raise ValueError("请选择来源和订阅时间")
-        if f.criteria and not own(Binding).filter(task="screen").exists():
-            raise ValueError("请先绑定 AI 筛选模型，或将筛选要求留空")
         with transaction.atomic():
+            if f.criteria and d.get("screen_provider"):
+                provider = own(Provider).get(pk=d["screen_provider"])
+                binding, _ = Binding.objects.get_or_create(
+                    owner=user, task="screen", defaults={"provider": provider}
+                )
+                if binding.provider_id != provider.pk:
+                    raise ValueError(
+                        "订阅筛选模型已在其他页面设置，请重新打开此订阅确认。"
+                    )
+            can_screen = own(Binding).filter(task="screen").exists()
             if f.pk and own(Job).filter(kind="sync", feed=f, state="running").exists():
                 raise ValueError("此订阅正在检索，请等本次检索结束再保存")
             f.save()
@@ -352,7 +360,7 @@ def action_for(request, d, action):
                     match.rating = "待确认"
                     match.reason = ""
                     match.save(update_fields=["rating", "reason"])
-                    if f.criteria:
+                    if f.criteria and can_screen:
                         enqueue(user, "screen", match.paper, f)
     elif action == "toggle":
         f = item(Feed)

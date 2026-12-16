@@ -109,15 +109,31 @@ def accept(feed, data):
             paper.save(update_fields=fields)
     _, created = Match.objects.get_or_create(feed=feed, paper=paper)
     if created:
-        if feed.criteria:
+        if (
+            feed.criteria
+            and Binding.objects.filter(owner=feed.owner, task="screen").exists()
+        ):
             enqueue(feed.owner, "screen", paper, feed)
-        else:
+        elif not feed.criteria:
             enrich(paper)
     return int(created)
 
 
 def sync_feed(feed):
     notes = []
+    if (
+        feed.criteria
+        and Binding.objects.filter(owner=feed.owner, task="screen").exists()
+    ):
+        # A subscription can collect candidates before the user chooses a model.
+        pending = feed.match_set.filter(
+            paper__inbox=True, rating="待确认", reason="", paper__owner=feed.owner
+        )
+        attempted = Job.objects.filter(
+            owner=feed.owner, feed=feed, kind="screen", paper__isnull=False
+        ).values("paper_id")
+        for match in pending.exclude(paper_id__in=attempted).select_related("paper"):
+            enqueue(feed.owner, "screen", match.paper, feed)
     failures = 0
     for name in feed.sources:
         try:

@@ -169,7 +169,42 @@ class DeskTests(TestCase):
         self.assertEqual(Match.objects.get().rating, "高度相关")
         self.assertEqual(Job.objects.filter(state="done", tokens=12).count(), 4)
 
-    def test_failure_retry_and_filing(self):
+    @patch("desk.tasks.search")
+    def test_save_without_model_then_bind(self, search):
+        search.return_value = [self.data]
+        args = dict(
+            name="New",
+            query="vision",
+            hour=8,
+            criteria="统一模型",
+            sources=["OpenAlex"],
+            sync_now=True,
+        )
+        self.assertEqual(self.post("feed", **args).status_code, 200)
+        f = Feed.objects.get(name="New")
+        self.assertEqual(f.criteria, "统一模型")
+        process_one()
+        self.assertEqual(f.match_set.get().rating, "待确认")
+        self.assertFalse(Job.objects.filter(kind="screen").exists())
+        other = Provider.objects.create(owner=self.b, name="Other")
+        self.assertEqual(
+            self.post("feed", id=f.id, screen_provider=other.pk, **args).status_code,
+            400,
+        )
+        self.assertFalse(Binding.objects.exists())
+        model = Provider.objects.create(owner=self.a, name="Mine")
+        self.assertEqual(
+            self.post("feed", id=f.id, screen_provider=model.pk, **args).status_code,
+            200,
+        )
+        self.assertEqual(Binding.objects.get(task="screen").provider, model)
+        process_one()
+        self.assertEqual(Job.objects.filter(kind="screen", state="queued").count(), 1)
+
+    @patch("desk.tasks.chat", side_effect=ValueError("上游暂时不可用"))
+    def test_failure_retry_and_filing(self, chat):
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        Binding.objects.create(owner=self.a, task="screen", provider=provider)
         accept(self.feed, self.data)
         process_one()
         failed = Job.objects.get(state="failed")

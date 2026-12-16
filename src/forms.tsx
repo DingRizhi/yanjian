@@ -190,6 +190,14 @@ export function Editor({
     [revision, setRevision] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [savedId, setSavedId] = useState(id);
+  const screenBinding = state.bindings.find((b) => b.task === "screen");
+  const screenModel = state.models.find(
+    (m) => m.id === screenBinding?.provider_id,
+  );
+  const [screenProvider, setScreenProvider] = useState("");
+  const [criteria, setCriteria] = useState(feed?.criteria || "");
+  const waitingForModel =
+    kind === "feed" && criteria.trim() && !screenModel && !screenProvider;
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
@@ -285,7 +293,13 @@ export function Editor({
             ranks: data.getAll("ranks"),
             sync_now: immediate,
           },
-          immediate ? "订阅已保存，已加入检索队列" : "已保存",
+          waitingForModel
+            ? immediate
+              ? "已开始检索，绑定模型前候选保留为待确认"
+              : "已保存筛选要求，稍后可选择模型"
+            : immediate
+              ? "订阅已保存，已加入检索队列"
+              : "已保存",
         )
       )
         close();
@@ -443,14 +457,57 @@ export function Editor({
               <textarea
                 name="criteria"
                 rows={4}
-                defaultValue={feed?.criteria}
+                value={criteria}
+                onChange={(e) => setCriteria(e.target.value)}
                 placeholder="优先关注临床信息生成脑影像，排除单纯分割任务。"
               />
             </label>
-            <p className="hint">
-              例：优先关注临床变量生成 MRI
-              的研究，排除单纯分割。留空仅使用检索条件，填写前请在模型管理中启用订阅筛选。
-            </p>
+            {criteria.trim() ? (
+              <div className="stack quick-fill">
+                {screenModel ? (
+                  <div>
+                    订阅筛选模型　
+                    <b>
+                      {screenModel.name} · {screenModel.model}
+                    </b>
+                    <p className="hint">
+                      更换模型可前往「模型管理」→「订阅筛选」。
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <label>
+                      订阅筛选模型
+                      <select
+                        name="screen_provider"
+                        value={screenProvider}
+                        onChange={(e) => setScreenProvider(e.target.value)}
+                      >
+                        <option value="">稍后选择，先保存筛选要求</option>
+                        {state.models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} · {m.model}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <p className="hint">
+                      {screenProvider
+                        ? "保存后，此模型将用于本账号所有填写了筛选要求的订阅。检索会将标题、摘要和筛选要求发给模型，可能产生费用。"
+                        : (state.models.length
+                            ? "可以直接在上方选择已保存的连接。"
+                            : "请先保存订阅，再到「模型管理」添加连接。") +
+                          "未选择模型时，检索结果保留为「待确认」。绑定后下次检索会补筛。"}
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="hint">
+                留空时仅按检索条件查找。填写要求后，可在这里直接选择 AI
+                筛选模型。
+              </p>
+            )}
           </>
         )}
         {kind === "paper" && (
