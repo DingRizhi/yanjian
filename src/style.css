@@ -332,7 +332,7 @@ footer {
 }
 .shell {
   display: grid;
-  grid-template-columns: 225px minmax(0, 1fr);
+  grid-template-columns: 248px minmax(0, 1fr);
 }
 .shell.hide {
   grid-template-columns: minmax(0, 1fr);
@@ -348,29 +348,43 @@ aside {
   border-right: 1px solid var(--line);
 }
 aside .brand {
-  padding: 23px 13px 25px;
+  padding: 17px 12px 12px;
 }
 nav {
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   flex: 1;
-  scrollbar-width: thin;
+  --inbox: #205db5;
+  --amber: #98540a;
 }
-nav button,
-.account {
+[data-theme="dark"] nav {
+  --inbox: #96c3ff;
+  --amber: #ffcb83;
+}
+.navScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding-bottom: 14px;
+}
+nav button {
   background: transparent;
   border: 0;
   justify-content: flex-start;
   width: 100%;
   font-size: 14px;
-  padding: 9px 13px;
-  gap: 12px;
+  padding: 8px 12px;
+  gap: 10px;
   text-align: left;
 }
-nav > button {
-  margin-bottom: 2px;
+nav .navItem {
+  padding-right: 28px;
+  min-height: 39px;
 }
-nav svg,
-.account svg {
+nav svg {
   color: var(--dim);
 }
 nav small {
@@ -378,10 +392,12 @@ nav small {
   color: var(--dim);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  min-width: 24px;
+  text-align: center;
+  font-weight: 500;
 }
 nav button:hover,
-.tree:hover,
-.account:hover {
+.tree:hover {
   background: var(--line);
 }
 .active,
@@ -395,32 +411,137 @@ nav .active:hover,
 .active small {
   color: var(--green);
 }
-.sectionlabel {
-  margin: 23px 10px 7px 13px;
-  color: var(--dim);
-  font-size: 12px;
+.inboxTone {
+  --accent: var(--inbox);
 }
-.sectionlabel button,
-.tree .icon {
-  width: auto;
+.unfiledTone {
+  --accent: var(--amber);
+}
+nav .navItem:is(.inboxTone, .unfiledTone),
+nav :is(.inboxTone, .unfiledTone),
+nav :is(.inboxTone, .unfiledTone) :is(svg, small) {
+  color: var(--accent);
+  font-weight: 600;
+}
+nav .navItem:is(.inboxTone, .unfiledTone):is(:hover, .active) {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+nav .navItem:is(.inboxTone, .unfiledTone).active {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.navSummary,
+.navSummary small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+nav .navSummary small,
+nav .libraryGroup .navItem:is(.inboxTone, .unfiledTone) small {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  padding: 1px 5px;
+  border-radius: 6px;
+}
+nav .libraryGroup .navItem.active:is(.inboxTone, .unfiledTone) small {
+  background: var(--bg);
+}
+.sectionlabel {
+  margin: 14px 0 4px;
+  gap: 2px;
+  color: var(--dim);
+}
+.libraryGroup .sectionlabel {
+  margin-top: 0;
+}
+nav button.navToggle {
+  padding: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 7px;
+}
+.navToggle svg {
+  width: 14px;
+  height: 14px;
+}
+nav button.icon {
+  width: 28px;
+  height: 30px;
+  justify-content: center;
+  flex-shrink: 0;
 }
 .tree {
   gap: 0;
-  border-radius: 6px;
-  padding-right: 7px;
+  border-radius: 7px;
 }
 .tree .folder {
   min-width: 0;
   flex: 1;
-  padding-right: 7px;
-  gap: 8px;
+  padding: 8px 0 8px 22px;
+  gap: 7px;
   background: transparent;
 }
 .tree .folder small {
   flex-shrink: 0;
 }
-.tree .tiny + .folder {
+.tree .branch {
+  width: 22px;
+}
+.tree .branch + .folder {
   padding-left: 0;
+}
+.tree .branch svg {
+  width: 13px;
+}
+.tree .icon:last-child svg {
+  stroke-width: 2.4;
+}
+.navBottom {
+  border-top: 1px solid var(--line);
+  padding: 5px 0 9px;
+}
+nav .account {
+  padding: 7px 10px;
+  font-size: 12px;
+  gap: 7px;
+  color: var(--dim);
+}
+.account strong {
+  color: var(--ink);
+  font-size: 13px;
+  margin-right: auto;
+}
+.account span {
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background: var(--tint);
+  color: var(--green);
+  flex-shrink: 0;
+}
+.navHint {
+  color: var(--dim);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.navHint + .toolbar {
+  margin-top: 16px;
+}
+@media (max-height: 575px) {
+  nav {
+    display: block;
+    overflow: auto;
+  }
+  .navScroll {
+    overflow: visible;
+  }
+  .libraryGroup {
+    position: sticky;
+    top: 0;
+    background: var(--rail);
+    z-index: 1;
+  }
 }
 .folder span,
 .account strong,
@@ -430,23 +551,6 @@ nav .active:hover,
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.account {
-  border-top: 1px solid var(--line);
-  border-radius: 0;
-  padding: 15px;
-  margin: 7px 0;
-}
-.account span {
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  background: var(--tint);
-  color: var(--green);
-  flex-shrink: 0;
-}
-.account svg,
 .theme,
 .heading .primary,
 .menu span {
@@ -921,7 +1025,7 @@ summary {
 }
 @media (max-width: 1100px) {
   .shell:not(.hide) {
-    grid-template-columns: 195px minmax(0, 1fr);
+    grid-template-columns: 220px minmax(0, 1fr);
   }
   .gridrow {
     grid-template-columns:
@@ -940,7 +1044,7 @@ summary {
   aside {
     position: fixed;
     z-index: 5;
-    width: 235px;
+    width: min(265px, 90vw);
     left: 0;
   }
   .shade {

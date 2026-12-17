@@ -1,16 +1,11 @@
-import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Library,
   Pin,
-  Inbox,
-  BookOpen,
   Columns3,
-  Clock,
   Folder,
   Plus,
   Search,
-  Settings2,
   Download,
   FileText,
   ChevronDown,
@@ -18,15 +13,10 @@ import {
   ArrowUpRight,
   MoreHorizontal,
   PanelLeft,
-  Layers,
   Check,
   LoaderCircle,
   FolderPlus,
   Trash2,
-  ScanSearch,
-  Rss,
-  SlidersHorizontal,
-  UserRound,
   FileUp,
   ChevronLeft,
   Sun,
@@ -48,7 +38,8 @@ import {
   type Paper,
   type Run,
 } from "./core";
-import { Brand, Login, Editor, Modal } from "./forms";
+import { Sidebar, inView, isTool } from "./Sidebar";
+import { Login, Editor, Modal } from "./forms";
 import { FilterSelect } from "./FilterSelect";
 import { usePaperDrop } from "./drop";
 import { MethodFigure } from "./MethodFigure";
@@ -60,25 +51,6 @@ import "./style.css";
 import "./reading.css";
 import "./toolbar.css";
 
-const library = [
-  "全部文献",
-  "订阅收件箱",
-  "我的收藏",
-  "未读文献",
-  "最近阅读",
-  "已下载",
-  "回收站",
-];
-const navIcons = [Library, Inbox, Bookmark, BookOpen, Clock, FileText, Trash2];
-const extras = [
-  "文献检索",
-  "订阅管理",
-  "下载管理",
-  "后台任务",
-  "模型管理",
-  "个人设置",
-];
-const icons = [ScanSearch, Rss, Download, Layers, SlidersHorizontal, UserRound];
 function low(p: Paper) {
   return p.matches.length > 0 && p.matches.every((m) => m.rating === "低相关");
 }
@@ -91,22 +63,6 @@ const addedTime = new Intl.DateTimeFormat("sv-SE", {
   minute: "2-digit",
   hourCycle: "h23",
 });
-function inView(p: Paper, page: string) {
-  if (page === library[1]) return p.inbox;
-  if (p.inbox) return false;
-  switch (page) {
-    case library[2]:
-      return p.star;
-    case library[3]:
-      return p.status === "待读";
-    case library[4]:
-      return !!p.opened;
-    case library[5]:
-      return p.saved;
-    default:
-      return !page.startsWith("#") || p.folders.includes(Number(page.slice(1)));
-  }
-}
 function App() {
   const [state, setState] = useState<State>(),
     [message, setMessage] = useState<ReactNode>(""),
@@ -228,7 +184,7 @@ function Desk({
   toast: (v: string) => void;
   refresh: () => void;
 }) {
-  const [page, setPage] = useState(library[0]),
+  const [page, setPage] = useState("全部文献"),
     [dialog, edit] = useState<Dialog | null>(null);
   const drop = usePaperDrop(dialog, edit, toast);
   const [search, query] = useState(""),
@@ -243,7 +199,6 @@ function Desk({
     [opened, expand] = useState(0),
     [original, showOriginal] = useState(false);
   const [sidebar, toggle] = useState(innerWidth > 850),
-    [collapsed, fold] = useState<number[]>([]),
     [pending, wait] = useState(false);
   const [dark, theme] = useState(localStorage.getItem("theme") === "dark");
   const prefKey = "yanjian.columns." + s.user;
@@ -268,20 +223,13 @@ function Desk({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const inbox = page === library[1],
+  const inbox = page === "订阅收件箱",
     trash = page === "回收站",
-    tool = extras.includes(page),
+    unfiled = page === "未分类",
+    tool = isTool(page),
     folder = s.folders.find((f) => "#" + f.id === page);
   const title = folder?.name || page;
   const folderMap = new Map(s.folders.map((f) => [f.id, f]));
-  const folderCounts = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const paper of s.papers) {
-      if (paper.inbox) continue;
-      for (const id of paper.folders) counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
-    return counts;
-  }, [s.papers]);
   function folderPath(id: number) {
     const names: string[] = [];
     let f = folderMap.get(id);
@@ -322,67 +270,17 @@ function Desk({
     clearFilters();
     expand(0);
     edit(null);
-    sort(name === library[4] ? "最近阅读" : "添加时间");
+    sort(name === "最近阅读" ? "最近阅读" : "添加时间");
+    window.scrollTo(0, 0);
     if (innerWidth <= 850) toggle(false);
   }
   useEffect(() => {
-    if (page.startsWith("#") && !folder) go(library[0]);
+    if (page.startsWith("#") && !folder) go("全部文献");
   }, [folder, page]);
   useEffect(() => {
     if (Number(category) && !s.folders.some((f) => f.id === Number(category)))
       setCategory("");
   }, [category, s.folders]);
-  function tree(parent: number | null = null, depth = 0): ReactNode {
-    return s.folders
-      .filter((f) => f.parent_id === parent)
-      .map((f) => {
-        const child = s.folders.some((x) => x.parent_id === f.id),
-          closed = collapsed.includes(f.id),
-          count = folderCounts.get(f.id) ?? 0;
-        return (
-          <div key={f.id}>
-            <div
-              className={"tree " + (folder?.id === f.id ? "active" : "")}
-              style={{ paddingLeft: Math.min(depth * 12, 55) }}
-            >
-              {child && (
-                <button
-                  aria-label="展开或收起"
-                  className="icon tiny"
-                  onClick={() =>
-                    fold(
-                      closed
-                        ? collapsed.filter((i) => i !== f.id)
-                        : [...collapsed, f.id],
-                    )
-                  }
-                >
-                  {closed ? <ChevronRight /> : <ChevronDown />}
-                </button>
-              )}
-              <button
-                className="folder"
-                title={`${f.name} · ${count} 篇`}
-                aria-label={`${f.name}，${count} 篇`}
-                onClick={() => go("#" + f.id)}
-              >
-                <Folder />
-                <span>{f.name}</span>
-                <small>{count}</small>
-              </button>
-              <button
-                aria-label={"编辑分类 " + f.name}
-                className="icon tiny"
-                onClick={() => edit({ kind: "folder", id: f.id })}
-              >
-                <MoreHorizontal />
-              </button>
-            </div>
-            {child && !closed && tree(f.id, depth + 1)}
-          </div>
-        );
-      });
-  }
   const filtered = s.papers.filter(
     (p) =>
       inView(p, page) &&
@@ -440,9 +338,11 @@ function Desk({
       { op, value, ids },
       op === "add" && inbox
         ? "已归类并收入文献库"
-        : op in tasks || op === "download"
-          ? "任务已加入队列"
-          : undefined,
+        : op === "add" && unfiled
+          ? "已归入「" + folderPath(Number(value)) + "」"
+          : op in tasks || op === "download"
+            ? "任务已加入队列"
+            : undefined,
     );
     if (ok) {
       if (op === "pin" && value) jump(0);
@@ -560,7 +460,7 @@ function Desk({
                   onClick={() => edit({ kind: "assign", id: p.id })}
                 >
                   <FolderPlus />
-                  未分类
+                  {unfiled ? "归类" : "未分类"}
                 </button>
               )}
               <VenueMetrics paper={p} />
@@ -798,76 +698,7 @@ function Desk({
       {sidebar && (
         <>
           <div className="shade" onClick={() => toggle(false)} />
-          <aside>
-            <Brand />
-            <nav>
-              {library.map((v, i) => {
-                const Icon = navIcons[i];
-                return (
-                  <button
-                    key={v}
-                    className={page === v ? "active" : ""}
-                    onClick={() => go(v)}
-                  >
-                    <Icon />
-                    {v}
-                    <small>
-                      {v === "回收站"
-                        ? s.trash.length
-                        : s.papers.filter((p) => inView(p, v)).length}
-                    </small>
-                  </button>
-                );
-              })}
-              <div className="sectionlabel">
-                我的分类
-                <button
-                  title="添加分类"
-                  aria-label="添加分类"
-                  className="icon tiny"
-                  onClick={() => edit({ kind: "folder", parent: folder?.id })}
-                >
-                  <Plus />
-                </button>
-              </div>
-              {tree()}
-              {!s.folders.length && (
-                <button
-                  className="muted"
-                  onClick={() => edit({ kind: "folder" })}
-                >
-                  <FolderPlus />
-                  新建分类
-                </button>
-              )}
-              <div className="sectionlabel">发现与管理</div>
-              {extras.slice(0, -1).map((v, i) => {
-                const Icon = icons[i];
-                const count =
-                  i === 2
-                    ? s.download_busy
-                    : i === 3
-                      ? s.busy - (s.download_busy || 0)
-                      : 0;
-                return (
-                  <button
-                    key={v}
-                    className={page === v ? "active" : ""}
-                    onClick={() => go(v)}
-                  >
-                    <Icon />
-                    {v}
-                    {count > 0 && <small>{count}</small>}
-                  </button>
-                );
-              })}
-            </nav>
-            <button className="account" onClick={() => go("个人设置")}>
-              <span>{s.user.slice(0, 1).toUpperCase()}</span>
-              <strong>{s.user}</strong>
-              <Settings2 />
-            </button>
-          </aside>
+          <Sidebar state={s} page={page} go={go} edit={edit} />
         </>
       )}
       <main className="workspace">
@@ -875,6 +706,7 @@ function Desk({
           <button
             className="icon"
             aria-label="切换侧栏"
+            aria-expanded={sidebar}
             onClick={() => toggle(!sidebar)}
           >
             <PanelLeft />
@@ -926,6 +758,25 @@ function Desk({
             <Tools key={page} {...{ state: s, page, run, edit, toast, go }} />
           ) : (
             <>
+              {unfiled && (
+                <p className="navHint">
+                  已收入文献库，尚未归入任何分类。点击论文下方的「归类」，或勾选多篇批量归类。
+                </p>
+              )}
+              {inbox &&
+                !relevance &&
+                s.papers.some((p) => p.inbox && low(p)) && (
+                  <p className="navHint">
+                    已隐藏 {s.papers.filter((p) => p.inbox && low(p)).length}{" "}
+                    篇低相关候选。
+                    <button
+                      className="link"
+                      onClick={() => changeFilter(setRelevance, "全部")}
+                    >
+                      显示全部相关性
+                    </button>
+                  </p>
+                )}
               <div className="toolbar">
                 <label className="search">
                   <Search />
@@ -955,7 +806,7 @@ function Desk({
                     ]}
                   />
                 )}
-                {page !== library[3] && (
+                {page !== "未读文献" && (
                   <FilterSelect
                     label="按阅读状态筛选"
                     value={status}
@@ -969,7 +820,7 @@ function Desk({
                     ]}
                   />
                 )}
-                {!inbox && (
+                {!inbox && !unfiled && (
                   <FilterSelect
                     label="按分类筛选"
                     value={category}
@@ -1112,13 +963,15 @@ function Desk({
                       ? "未找到匹配的文献"
                       : inbox
                         ? "暂时没有新论文"
-                        : page === library[0]
+                        : page === "全部文献"
                           ? "添加第一篇文献"
-                          : "这里还没有文献"}
+                          : unfiled
+                            ? "没有待归类的文献"
+                            : "这里还没有文献"}
                   </h3>
                   {hasFilters ? (
                     <button onClick={clearFilters}>清除筛选条件</button>
-                  ) : page === library[0] ? (
+                  ) : page === "全部文献" ? (
                     <>
                       <p>通过 DOI、arXiv 链接或本地 PDF 建立你的文献库。</p>
                       <div className="row">
@@ -1134,7 +987,7 @@ function Desk({
                   ) : inbox ? (
                     <button onClick={() => go("订阅管理")}>管理订阅</button>
                   ) : (
-                    <button onClick={() => go(library[0])}>查看全部文献</button>
+                    <button onClick={() => go("全部文献")}>查看全部文献</button>
                   )}
                 </div>
               )}
@@ -1279,16 +1132,21 @@ function Desk({
                 onClick={() =>
                   edit({
                     kind: "folder",
-                    fileIds: inbox
-                      ? current
-                        ? [current.id]
-                        : selected
-                      : undefined,
+                    fileIds:
+                      inbox || unfiled
+                        ? current
+                          ? [current.id]
+                          : selected
+                        : undefined,
                   })
                 }
               >
                 <Plus />
-                {inbox ? "新建分类并入库" : "新建分类"}
+                {inbox
+                  ? "新建分类并入库"
+                  : unfiled
+                    ? "新建分类并归类"
+                    : "新建分类"}
               </button>
             </div>
           </Modal>
