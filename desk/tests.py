@@ -812,3 +812,96 @@ class DeskTests(TestCase):
         self.assertEqual(
             row["created"], self.post("state").json()["papers"][0]["created"]
         )
+
+    def test_pin_and_new_folder_from_inbox(self):
+        from .tasks import expire_candidates
+        from datetime import timedelta
+        from django.utils import timezone
+
+        self.feed.filters = {"retention": 1}
+        self.feed.save()
+        accept(self.feed, self.data)
+        p = Paper.objects.get()
+        self.client.force_login(self.b)
+        self.assertEqual(
+            self.post("bulk", op="pin", value=True, ids=[p.pk]).status_code, 400
+        )
+        self.client.force_login(self.a)
+        self.assertEqual(
+            self.post("bulk", op="pin", value=True, ids=[p.pk]).status_code, 200
+        )
+        self.assertTrue(self.post("state").json()["papers"][0]["pinned_at"])
+        expire_candidates(timezone.now() + timedelta(days=2))
+        self.assertTrue(Paper.objects.get().inbox)
+        self.assertEqual(
+            self.post("folder", name="精读", file_ids=[p.pk]).status_code, 200
+        )
+        self.assertFalse(Paper.objects.get().inbox)
+        self.assertEqual(p.folders.get().name, "精读")
+        self.assertTrue(Paper.objects.get().pinned_at)
+        self.post("bulk", op="pin", value=False, ids=[p.pk])
+        self.assertIsNone(Paper.objects.get().pinned_at)
+
+    @patch("desk.tasks.request", return_value=b"%PDF-1.4\n%%EOF")
+    def test_auto_download(self, request):
+        from pathlib import Path
+        from django.utils import timezone
+        from datetime import timedelta
+        from .tasks import expire_candidates
+
+        self.feed.filters = {"retention": 1}
+        self.feed.save()
+        with TemporaryDirectory() as path, override_settings(MEDIA_ROOT=path):
+            row = dict(self.data, pdf="https://example.org/paper.pdf")
+            self.assertFalse(self.post("state").json()["auto_download"])
+            accept(self.feed, row)
+            self.assertFalse(Job.objects.exists())
+            TranslationPreference.objects.create(owner=self.a, mode="filtered")
+            self.post("auto-download", enabled=True)
+            self.assertTrue(self.post("state").json()["auto_download"])
+            self.assertEqual(TranslationPreference.for_user(self.a), "filtered")
+            self.assertEqual(self.post("download-inbox").json()["count"], 1)
+            self.assertEqual(self.post("download-inbox").json()["count"], 0)
+            process_one()
+            paper = Paper.objects.get()
+            self.assertTrue(paper.automatic_file)
+            file = Path(paper.file.path)
+            self.assertTrue(file.exists())
+            self.assertTrue(Paper.unhandled(self.a).exists())
+            self.assertFalse(accept(self.feed, row))
+            self.assertFalse(process_one())
+            accept(self.feed, dict(title="New study", pdf=row["pdf"]))
+            self.assertTrue(process_one())
+            self.assertEqual(request.call_count, 2)
+            self.post("paper", title="Added from search", pdf=row["pdf"])
+            self.assertTrue(process_one())
+            self.assertEqual(request.call_count, 3)
+            self.client.force_login(self.b)
+            self.assertFalse(self.post("state").json()["auto_download"])
+            with self.captureOnCommitCallbacks(execute=True):
+                expire_candidates(timezone.now() + timedelta(days=2))
+            self.assertFalse(file.exists())
+            self.assertEqual(Paper.objects.get().title, "Added from search")
+
+    @patch("desk.views.extract", return_value={"page": 4})
+    def test_method_preview(self, extract):
+        from .figures import candidates
+
+        xml = b"""<doc><page width="610" height="800">
+        <block xMin="311" yMin="380" xMax="552" yMax="410">Figure 1. Comparison of existing methods</block>
+        <block xMin="58" yMin="270" xMax="552" yMax="310">Figure 3. Overview of our model architecture</block>
+        </page></doc>"""
+        self.assertEqual([c[2] for c in candidates(xml)], ["3"])
+        with TemporaryDirectory() as path, override_settings(MEDIA_ROOT=path):
+            accept(self.feed, self.data)
+            p = Paper.objects.get()
+            self.assertEqual(self.post("figure", id=p.pk).status_code, 400)
+            store_pdf(p, b"%PDF-1.4\n%%EOF")
+            self.client.force_login(self.b)
+            self.assertEqual(self.post("figure", id=p.pk).status_code, 400)
+            self.client.force_login(self.a)
+            self.assertEqual(self.post("figure", id=p.pk).json()["figure"]["page"], 4)
+            self.assertIsNone(Paper.objects.get().opened)
+            self.post("bulk", op="delete", ids=[p.pk])
+            self.assertEqual(self.post("figure", id=p.pk).status_code, 400)
+            extract.assert_called_once()

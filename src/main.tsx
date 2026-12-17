@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Library,
+  Pin,
   Inbox,
   BookOpen,
   Columns3,
@@ -48,6 +49,7 @@ import {
   type Run,
 } from "./core";
 import { Brand, Login, Editor, Modal } from "./forms";
+import { MethodFigure } from "./MethodFigure";
 import { Trash } from "./Trash";
 import { Tools } from "./tools";
 import { VenueMetrics } from "./VenueMetrics";
@@ -145,7 +147,13 @@ function App() {
     try {
       const result = await api(action, data);
       await refresh();
-      if (
+      if (action === "download-inbox")
+        toast(
+          result.count
+            ? "已安排下载 " + result.count + " 篇 PDF"
+            : "暂无可补下载的 PDF",
+        );
+      else if (
         action === "bulk" &&
         "op" in data &&
         data.op === "delete" &&
@@ -401,6 +409,8 @@ function Desk({
   if (order === "星级从高到低") filtered.sort((a, b) => b.score - a.score);
   if (order === "星级从低到高")
     filtered.sort((a, b) => (a.score || 6) - (b.score || 6));
+  // Keep the selected sort within each group.
+  filtered.sort((a, b) => Number(!!b.pinned_at) - Number(!!a.pinned_at));
   const start = Math.min(
     offset,
     Math.max(0, Math.floor((filtered.length - 1) / 25) * 25),
@@ -428,6 +438,7 @@ function Desk({
           : undefined,
     );
     if (ok) {
+      if (op === "pin" && value) jump(0);
       select([]);
       edit(null);
     }
@@ -464,6 +475,7 @@ function Desk({
       <article
         key={p.id}
         data-reading={p.status}
+        data-score={p.score || 0}
         className={selectedRow ? "selected" : ""}
       >
         <div className="gridrow">
@@ -480,6 +492,15 @@ function Desk({
             }
           />
           <div className="papername">
+            <button
+              className="pinPaper"
+              title={p.pinned_at ? "取消置顶" : "置顶"}
+              aria-pressed={!!p.pinned_at}
+              onClick={() => action("pin", !p.pinned_at, [p.id])}
+            >
+              <Pin fill={p.pinned_at ? "currentColor" : "none"} />
+              {p.pinned_at && "置顶"}
+            </button>
             <ReadingStatus
               value={p.status}
               change={(value) => action("status", value, [p.id])}
@@ -699,6 +720,38 @@ function Desk({
                     　{m.reason}
                   </p>
                 ),
+            )}
+            {p.saved ? (
+              <MethodFigure id={p.id} key={p.file_version} />
+            ) : p.pdf ? (
+              <div className="figureLink">
+                {downloading ? (
+                  "PDF 下载中，完成后自动查找方法图…"
+                ) : job?.state === "paused" ? (
+                  <button className="link" onClick={() => go("下载管理")}>
+                    下载已暂停，前往下载管理
+                  </button>
+                ) : (
+                  <button
+                    className="link"
+                    onClick={() => action("download", null, [p.id])}
+                  >
+                    <Download />
+                    {job?.state === "failed"
+                      ? "重试下载 PDF"
+                      : "下载 PDF 并查找方法图"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="figureLink">
+                <button
+                  className="link"
+                  onClick={() => edit({ kind: "upload", id: p.id })}
+                >
+                  上传 PDF 后查找方法图
+                </button>
+              </div>
             )}
             {p.notes && (
               <p>
@@ -1208,16 +1261,31 @@ function Desk({
                   </button>
                 );
               })}
-              <button className="link" onClick={() => edit({ kind: "folder" })}>
+              <button
+                className="link"
+                onClick={() =>
+                  edit({
+                    kind: "folder",
+                    fileIds: inbox
+                      ? current
+                        ? [current.id]
+                        : selected
+                      : undefined,
+                  })
+                }
+              >
                 <Plus />
-                新建分类
+                {inbox ? "新建分类并入库" : "新建分类"}
               </button>
             </div>
           </Modal>
         ) : (
           <Editor
             {...{ state: s, dialog, run, toast, refresh }}
-            close={() => edit(null)}
+            close={() => {
+              if (dialog.fileIds) select([]);
+              edit(null);
+            }}
           />
         ))}
     </div>

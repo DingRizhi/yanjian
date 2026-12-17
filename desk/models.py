@@ -48,6 +48,7 @@ class Binding(Owned):
 
 
 class TranslationPreference(models.Model):
+    auto_download = models.BooleanField(default=False)
     owner = models.OneToOneField(User, on_delete=models.CASCADE)
     mode = models.CharField(
         max_length=12,
@@ -80,6 +81,8 @@ class Feed(Owned):
 
 
 class Paper(Owned):
+    pinned_at = models.DateTimeField(null=True, blank=True)
+    automatic_file = models.BooleanField(default=False)
     trashed_at = models.DateTimeField(null=True, blank=True, db_index=True)
     restored = models.BooleanField(default=False)
 
@@ -90,14 +93,14 @@ class Paper(Owned):
             trashed_at=None,
             restored=False,
             inbox=True,
+            pinned_at=None,
             star=False,
             score=0,
             notes="",
-            file="",
             status="待读",
             opened=None,
             folders__isnull=True,
-        )
+        ).filter(models.Q(file="") | models.Q(automatic_file=True))
 
     uid = models.TextField()
     title = models.TextField()

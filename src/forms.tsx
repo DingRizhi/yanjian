@@ -293,6 +293,7 @@ export function Editor({
             sources: data.getAll("sources"),
             ranks: data.getAll("ranks"),
             sync_now: immediate,
+            file_ids: dialog.fileIds,
           },
           waitingForModel
             ? immediate

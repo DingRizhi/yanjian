@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from .management.commands.invite import issue, history, resolve_legacy
 from .identity import remember
+from .figures import extract
 from .queue import visible_jobs, job_list, control
 from .models import (
     PaperKey,
@@ -35,6 +36,7 @@ from .tasks import (
     PROMPTS,
     FIELDS,
     enqueue,
+    auto_download,
     enrich,
     translation_tasks,
     find_paper,
@@ -153,6 +155,7 @@ def snapshot(user):
                 "inbox",
                 "star",
                 "score",
+                "pinned_at",
                 "opened",
                 "status",
                 "created",
@@ -163,6 +166,9 @@ def snapshot(user):
         item.update(
             metrics=publication_info(p.source, p.venue)[1] if p.published else {},
             saved=bool(p.file),
+            file_version=(
+                sha256(p.file.name.encode()).hexdigest()[:16] if p.file else ""
+            ),
             folders=[f.pk for f in p.folders.all()],
             matches=[
                 dict(feed=m.feed.name, rating=m.rating, reason=m.reason)
@@ -183,6 +189,9 @@ def snapshot(user):
     return dict(
         user=user.username,
         auto_translate=TranslationPreference.for_user(user),
+        auto_download=TranslationPreference.objects.filter(
+            owner=user, auto_download=True
+        ).exists(),
         admin=user.is_staff,
         prompts=PROMPTS,
         papers=papers,
@@ -229,7 +238,10 @@ def edit_paper(user, d):
                 raise ValueError("该文献已在回收站，请先恢复")
             remember(p, data, manual=True)
             p.inbox = False
-            p.save(update_fields=["inbox"])
+            if not p.pdf and data["pdf"]:
+                p.pdf = data["pdf"]
+            p.save(update_fields=["inbox", "pdf"])
+            auto_download(p)
             return {"id": p.pk, "duplicate": True}
         formal = d.get("published") is True
         venue = d.get("venue") if isinstance(d.get("venue"), dict) else {}
@@ -241,6 +253,7 @@ def edit_paper(user, d):
             ),
             **data
         )
+        auto_download(p)
         enrich(p)
     remember(p, data, manual=True)
     return {"id": p.pk}
@@ -258,6 +271,8 @@ def bulk(user, d):
         qs.update(**{op: bool(d["value"])})
     elif op == "status" and d["value"] in ["待读", "在读", "已读"]:
         qs.update(status=d["value"])
+    elif op == "pin" and type(d.get("value")) is bool:
+        qs.update(pinned_at=timezone.now() if d["value"] else None)
     elif op == "score":
         score = d.get("value")
         if type(score) is not int or not 0 <= score <= 5:
@@ -353,6 +368,24 @@ def action_for(request, d, action):
             raise ValueError("换新后原邀请码将失效，请先确认")
         resolve_legacy(user, d["id"])
         return history(user)
+    elif action == "auto-download":
+        if type(d.get("enabled")) is not bool:
+            raise ValueError("请指定是否自动下载")
+        TranslationPreference.objects.update_or_create(
+            owner=user, defaults={"auto_download": d["enabled"]}
+        )
+    elif action == "download-inbox":
+        count = 0
+        for paper in (
+            own(Paper).filter(inbox=True, trashed_at=None, file="").exclude(pdf="")
+        ):
+            count += int(enqueue(user, "download", paper, fill_only=True))
+        return {"count": count}
+    elif action == "figure":
+        p = own(Paper).get(pk=d["id"], trashed_at=None)
+        if not p.file or not p.file.storage.exists(p.file.name):
+            raise ValueError("请先下载或上传 PDF")
+        return {"figure": extract(p.file.path)}
     elif action == "lookup":
         return lookup(required(d, "identifier"))
     elif action == "search":
@@ -388,6 +421,8 @@ def action_for(request, d, action):
             ):
                 raise ValueError("同级分类已存在")
             f.save()
+            if d.get("file_ids") and not d.get("id"):
+                bulk(user, dict(op="add", ids=d["file_ids"], value=f.pk))
     elif action in ("folder-delete", "model-delete", "feed-delete"):
         item(
             {"folder-delete": Folder, "model-delete": Provider, "feed-delete": Feed}[

@@ -184,6 +184,7 @@ function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
   );
 }
 export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
+  const [savingDownload, saving] = useState<boolean | null>(null);
   const [results, setResults] = useState<Paper[] | null>(null),
     [pending, setPending] = useState(false);
   if (page === "个人设置")
@@ -387,6 +388,40 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
             {pending ? "检索中" : "检索"}
           </button>
         </form>
+        <div className="downloadPref">
+          <div>
+            <label className="row">
+              <input
+                type="checkbox"
+                disabled={savingDownload !== null}
+                checked={savingDownload ?? !!state.auto_download}
+                onChange={async (e) => {
+                  const enabled = e.target.checked;
+                  saving(enabled);
+                  try {
+                    await run(
+                      "auto-download",
+                      { enabled },
+                      enabled ? "已开启自动下载" : "已关闭自动下载",
+                    );
+                  } finally {
+                    saving(null);
+                  }
+                }}
+              />
+              自动下载可获取的 PDF
+            </label>
+            <p>
+              适用于新订阅候选和手动入库的论文。自动下载的附件会随未处理候选一起过期清理。
+            </p>
+          </div>
+          <button
+            onClick={() => run("download-inbox", {})}
+            disabled={!state.papers.some((p) => p.inbox && !p.saved && p.pdf)}
+          >
+            补下载收件箱 PDF
+          </button>
+        </div>
         {results?.length === 0 && <p>没有找到相关论文</p>}
         {results?.map((p, i) => {
           const trashed = state.trash.some(

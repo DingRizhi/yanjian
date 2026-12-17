@@ -20,6 +20,8 @@ export type Feed = {
 };
 export type Model = { id: number; name: string; url: string; model: string };
 export type Paper = {
+  pinned_at: string | null;
+  file_version: string;
   venue?: { kind?: string; issns?: string[] };
   metrics?: { impact_factor?: string; year?: number; ccf?: string };
   published?: boolean;
@@ -61,6 +63,7 @@ export type Job = {
   tokens: number;
 };
 export type State = {
+  auto_download: boolean;
   auto_translate: "off" | "all" | "filtered";
   prompts: Record<string, string>;
   user: string;
@@ -82,6 +85,7 @@ export type Dialog = {
   kind: string;
   id?: number;
   paper?: Partial<Paper>;
+  fileIds?: number[];
   parent?: number;
 };
 export type Run = (

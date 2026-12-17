@@ -120,15 +120,30 @@ def validate_pdf(data):
         raise ValueError("文件不是有效的 PDF 或超过 64 MB，可手动上传原文")
 
 
-def store_pdf(paper, data):
+def auto_download(paper):
+    if (
+        paper.pdf
+        and not paper.file
+        and TranslationPreference.objects.filter(
+            owner_id=paper.owner_id, auto_download=True
+        ).exists()
+    ):
+        return enqueue(paper.owner, "download", paper, fill_only=True)
+    return False
+
+
+def store_pdf(paper, data, *, replace=True, automatic=False):
     validate_pdf(data)
     with transaction.atomic():
         current = Paper.objects.get(
             pk=paper.pk, owner_id=paper.owner_id, trashed_at=None
         )
+        if current.file and not replace:
+            return
         previous = current.file.name
+        current.automatic_file = automatic
         current.file.save(uuid.uuid4().hex + ".pdf", ContentFile(data), save=False)
-        current.save(update_fields=["file"])
+        current.save(update_fields=["file", "automatic_file"])
         if previous:
             transaction.on_commit(lambda: current.file.storage.delete(previous))
 
@@ -147,6 +162,7 @@ def accept(feed, data):
     if paper and paper.trashed_at:
         remember(paper, data)
         return 0
+    new_link = not paper or not paper.pdf
     if not paper:
         paper = Paper.objects.create(
             owner=feed.owner, inbox=True, uid=uid(data), **data
@@ -176,6 +192,8 @@ def accept(feed, data):
     remember(paper, data)
     if not Paper.unhandled(feed.owner).filter(pk=paper.pk).exists():
         return 0
+    if new_link:
+        auto_download(paper)
     _, created = Match.objects.get_or_create(feed=feed, paper=paper)
     if created:
         mode = TranslationPreference.for_user(feed.owner)
@@ -234,7 +252,7 @@ def run(job):
         return "已有内容，已跳过"
     if job.kind == "download":
         if not p.file:
-            store_pdf(p, request(p.pdf))
+            store_pdf(p, request(p.pdf), replace=False, automatic=job.fill_only)
         return "已保存 PDF"
     b = (
         Binding.objects.filter(owner=job.owner, task=job.kind)
@@ -313,6 +331,10 @@ def expire_candidates(now):
                 ExpiredMatch.objects.get_or_create(feed=feed, uid=paper.uid)
                 match.delete()
                 if not paper.match_set.exists():
+                    if paper.file and paper.automatic_file:
+                        transaction.on_commit(
+                            lambda f=paper.file: f.storage.delete(f.name)
+                        )
                     paper.delete()
 
 
