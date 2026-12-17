@@ -262,6 +262,40 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
             新建订阅
           </button>
         </div>
+        <div className="downloadPref">
+          <div>
+            <label className="row">
+              <input
+                type="checkbox"
+                disabled={savingDownload !== null}
+                checked={savingDownload ?? !!state.auto_download}
+                onChange={async (e) => {
+                  const enabled = e.target.checked;
+                  saving(enabled);
+                  try {
+                    await run(
+                      "auto-download",
+                      { enabled },
+                      enabled ? "已开启自动下载" : "已关闭自动下载",
+                    );
+                  } finally {
+                    saving(null);
+                  }
+                }}
+              />
+              自动下载可获取的 PDF
+            </label>
+            <p>
+              适用于所有订阅的新论文和手动入库的论文。未处理候选过期时，会一起清理自动下载的附件。
+            </p>
+          </div>
+          <button
+            onClick={() => run("download-inbox", {})}
+            disabled={!state.papers.some((p) => p.inbox && !p.saved && p.pdf)}
+          >
+            补下载收件箱 PDF
+          </button>
+        </div>
         {state.feeds.map((f) => (
           <div className="entry" key={f.id}>
             <div>
@@ -388,40 +422,6 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
             {pending ? "检索中" : "检索"}
           </button>
         </form>
-        <div className="downloadPref">
-          <div>
-            <label className="row">
-              <input
-                type="checkbox"
-                disabled={savingDownload !== null}
-                checked={savingDownload ?? !!state.auto_download}
-                onChange={async (e) => {
-                  const enabled = e.target.checked;
-                  saving(enabled);
-                  try {
-                    await run(
-                      "auto-download",
-                      { enabled },
-                      enabled ? "已开启自动下载" : "已关闭自动下载",
-                    );
-                  } finally {
-                    saving(null);
-                  }
-                }}
-              />
-              自动下载可获取的 PDF
-            </label>
-            <p>
-              适用于新订阅候选和手动入库的论文。自动下载的附件会随未处理候选一起过期清理。
-            </p>
-          </div>
-          <button
-            onClick={() => run("download-inbox", {})}
-            disabled={!state.papers.some((p) => p.inbox && !p.saved && p.pdf)}
-          >
-            补下载收件箱 PDF
-          </button>
-        </div>
         {results?.length === 0 && <p>没有找到相关论文</p>}
         {results?.map((p, i) => {
           const trashed = state.trash.some(
