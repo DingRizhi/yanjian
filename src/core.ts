@@ -86,6 +86,7 @@ export type Dialog = {
   id?: number;
   paper?: Partial<Paper>;
   fileIds?: number[];
+  file?: File;
   parent?: number;
 };
 export type Run = (

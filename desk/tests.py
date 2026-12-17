@@ -905,3 +905,59 @@ class DeskTests(TestCase):
             self.post("bulk", op="delete", ids=[p.pk])
             self.assertEqual(self.post("figure", id=p.pk).status_code, 400)
             extract.assert_called_once()
+
+    @patch("desk.sources.get")
+    def test_openalex_alternative_open_pdf(self, get):
+        from .sources import openalex
+
+        item = dict(
+            title="Test article",
+            authorships=[],
+            id="W1",
+            best_oa_location={"pdf_url": None},
+            locations=[
+                dict(is_oa=False, pdf_url="https://example.org/closed"),
+                dict(is_oa=True, pdf_url="https://arxiv.org/pdf/2610.21539"),
+            ],
+        )
+        get.return_value.json.return_value = dict(results=[item])
+        self.assertEqual(openalex("Test")[0]["pdf"], "https://arxiv.org/pdf/2610.21539")
+        item["best_oa_location"]["pdf_url"] = "https://example.org/preferred"
+        self.assertEqual(openalex("Test")[0]["pdf"], "https://example.org/preferred")
+        item["best_oa_location"] = None
+        item["locations"].pop()
+        self.assertFalse(openalex("Test")[0]["pdf"])
+
+    def test_upload_confirmation_version(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from pathlib import Path
+
+        with TemporaryDirectory() as path, override_settings(MEDIA_ROOT=path):
+            p = Paper.objects.create(owner=self.a, title="Paper", uid="one")
+
+            def upload(version, data=b"%PDF-1.4\nUpdated\n%%EOF"):
+                return self.client.post(
+                    "/api/upload",
+                    dict(
+                        id=str(p.pk),
+                        file=SimpleUploadedFile(
+                            "new.pdf", data, content_type="application/pdf"
+                        ),
+                        expected_version=version,
+                    ),
+                )
+
+            store_pdf(p, b"%PDF-1.4\nOld\n%%EOF", automatic=True)
+            p.refresh_from_db()
+            previous = Path(p.file.path)
+            self.assertEqual(upload("").status_code, 400)
+            version = self.post("state").json()["papers"][0]["file_version"]
+            self.assertEqual(upload(version, b"invalid").status_code, 400)
+            self.assertIn(b"Old", previous.read_bytes())
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(upload(version).status_code, 200)
+            self.assertFalse(previous.exists())
+            p.refresh_from_db()
+            self.assertFalse(p.automatic_file)
+            self.assertIn(b"Updated", Path(p.file.path).read_bytes())
+            self.assertEqual(upload(version).status_code, 400)

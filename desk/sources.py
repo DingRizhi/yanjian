@@ -121,7 +121,15 @@ def openalex(query, limit=10, since=None, published=False):
                     name, formal, venue.get("type"), venue.get("issn")
                 ),
                 url=place.get("landing_page_url") or item["id"],
-                pdf=(item.get("best_oa_location") or {}).get("pdf_url") or "",
+                pdf=(item.get("best_oa_location") or {}).get("pdf_url")
+                or next(
+                    (
+                        loc["pdf_url"]
+                        for loc in item.get("locations") or []
+                        if loc.get("is_oa") and loc.get("pdf_url")
+                    ),
+                    "",
+                ),
             )
         )
     return result

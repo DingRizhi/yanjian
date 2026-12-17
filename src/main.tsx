@@ -49,6 +49,8 @@ import {
   type Run,
 } from "./core";
 import { Brand, Login, Editor, Modal } from "./forms";
+import { FilterSelect } from "./FilterSelect";
+import { usePaperDrop } from "./drop";
 import { MethodFigure } from "./MethodFigure";
 import { Trash } from "./Trash";
 import { Tools } from "./tools";
@@ -56,6 +58,7 @@ import { VenueMetrics } from "./VenueMetrics";
 import { ReadingStatus, Rating, statusLabel } from "./Reading";
 import "./style.css";
 import "./reading.css";
+import "./toolbar.css";
 
 const library = [
   "全部文献",
@@ -227,6 +230,7 @@ function Desk({
 }) {
   const [page, setPage] = useState(library[0]),
     [dialog, edit] = useState<Dialog | null>(null);
+  const drop = usePaperDrop(dialog, edit, toast);
   const [search, query] = useState(""),
     [rank, setRank] = useState(""),
     [category, setCategory] = useState(""),
@@ -402,8 +406,11 @@ function Desk({
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
-  if (order === "发表日期")
-    filtered.sort((a, b) => b.date.localeCompare(a.date));
+  if (order === "发表时间 ↓" || order === "发表时间 ↑")
+    filtered.sort((a, b) => {
+      if (!a.date || !b.date) return Number(!!b.date) - Number(!!a.date);
+      return a.date.localeCompare(b.date) * (order === "发表时间 ↓" ? -1 : 1);
+    });
   if (order === "最近阅读")
     filtered.sort((a, b) => (b.opened || "").localeCompare(a.opened || ""));
   if (order === "星级从高到低") filtered.sort((a, b) => b.score - a.score);
@@ -476,8 +483,19 @@ function Desk({
         key={p.id}
         data-reading={p.status}
         data-score={p.score || 0}
-        className={selectedRow ? "selected" : ""}
+        {...drop.events(p)}
+        className={
+          (selectedRow ? "selected " : "") +
+          (drop.target === p.id ? "pdfTarget" : "")
+        }
       >
+        {drop.target === p.id && (
+          <div className="pdfDropHint">
+            <FileUp />
+            {p.saved ? "松开后确认替换 PDF" : "松开后确认上传 PDF"} ·{" "}
+            {(p.zh || p.title).slice(0, 42)}
+          </div>
+        )}
         <div className="gridrow">
           <input
             type="checkbox"
@@ -629,15 +647,15 @@ function Desk({
                     <Download />
                   )}
                 </button>
-              ) : (
-                <button
-                  className="icon"
-                  title="上传 PDF"
-                  onClick={() => edit({ kind: "upload", id: p.id })}
-                >
-                  <FileUp />
-                </button>
-              )}
+              ) : null}
+              <button
+                className="icon"
+                title={p.saved ? "上传并替换 PDF" : "上传 PDF"}
+                aria-label={p.saved ? "上传并替换 PDF" : "上传 PDF"}
+                onClick={() => edit({ kind: "upload", id: p.id })}
+              >
+                <FileUp />
+              </button>
               <button
                 className={"icon " + (p.star ? "starred" : "")}
                 title={p.star ? "取消收藏" : "收藏"}
@@ -911,105 +929,88 @@ function Desk({
                   />
                 </label>
                 {inbox && (
-                  <select
-                    aria-label="订阅相关性"
+                  <FilterSelect
+                    label="订阅相关性"
                     value={relevance}
-                    className={relevance ? "applied" : ""}
-                    onChange={(e) => changeFilter(setRelevance, e.target.value)}
-                  >
-                    <option value="">隐藏低相关</option>
-                    {["全部", "高度相关", "相关", "待确认", "低相关"].map(
-                      (st) => (
-                        <option key={st}>{st}</option>
-                      ),
-                    )}
-                  </select>
+                    onChange={(v) => changeFilter(setRelevance, v)}
+                    options={[
+                      ["", "隐藏低相关"],
+                      ["全部", "全部相关性"],
+                      ["高度相关", "高度相关"],
+                      ["相关", "相关"],
+                      ["待确认", "待确认"],
+                      ["低相关", "低相关"],
+                    ]}
+                  />
                 )}
                 {page !== library[3] && (
-                  <select
-                    aria-label="按阅读状态筛选"
+                  <FilterSelect
+                    label="按阅读状态筛选"
                     value={status}
-                    className={status ? "applied" : ""}
-                    onChange={(e) => changeFilter(filter, e.target.value)}
-                  >
-                    <option value="">全部状态</option>
-                    {statuses.map((st) => (
-                      <option value={st} key={st}>
-                        {statusLabel(st)}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => changeFilter(filter, v)}
+                    options={[
+                      ["", "全部状态"],
+                      ...statuses.map((st): [string, string] => [
+                        st,
+                        statusLabel(st),
+                      ]),
+                    ]}
+                  />
                 )}
                 {!inbox && (
-                  <select
-                    aria-label="按分类筛选"
-                    className={"categoryFilter " + (category ? "applied" : "")}
-                    title={
-                      Number(category)
-                        ? folderPath(Number(category))
-                        : "按分类筛选"
-                    }
+                  <FilterSelect
+                    label="按分类筛选"
                     value={category}
-                    onChange={(e) => changeFilter(setCategory, e.target.value)}
-                  >
-                    <option value="">全部分类</option>
-                    <option value="none">未分类</option>
-                    <option value="filed">已分类</option>
-                    {!!categories.length && (
-                      <optgroup label="我的分类">
-                        {categories.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.path}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    onChange={(v) => changeFilter(setCategory, v)}
+                    options={[
+                      ["", "全部分类"],
+                      ["none", "未分类"],
+                      ["filed", "已分类"],
+                      ...categories.map((f): [string, string] => [
+                        String(f.id),
+                        f.path,
+                      ]),
+                    ]}
+                  />
                 )}
-                <select
-                  aria-label="按星级筛选"
+                <FilterSelect
+                  label="按星级筛选"
                   value={score}
-                  className={score ? "applied" : ""}
-                  onChange={(e) => changeFilter(setScore, e.target.value)}
-                >
-                  <option value="">全部星级</option>
-                  <option value="5">仅 5 星</option>
-                  <option value="4">4 星及以上</option>
-                  <option value="3">3 星及以上</option>
-                  <option value="2">2 星及以上</option>
-                  <option value="1">已评分</option>
-                  <option value="none">未评分</option>
-                </select>
-                <select
-                  aria-label="发表与分级"
+                  onChange={(v) => changeFilter(setScore, v)}
+                  options={[
+                    ["", "全部星级"],
+                    ["5", "仅 5 星"],
+                    ["4", "4 星及以上"],
+                    ["3", "3 星及以上"],
+                    ["2", "2 星及以上"],
+                    ["1", "已评分"],
+                    ["none", "未评分"],
+                  ]}
+                />
+                <FilterSelect
+                  label="发表与分级"
                   value={rank}
-                  className={rank ? "applied" : ""}
-                  onChange={(e) => changeFilter(setRank, e.target.value)}
-                >
-                  <option value="">全部级别</option>
-                  <option value="published">仅已发表</option>
-                  {Object.entries(ranks).map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="排序"
+                  onChange={(v) => changeFilter(setRank, v)}
+                  options={[
+                    ["", "全部级别"],
+                    ["published", "仅已发表"],
+                    ...Object.entries(ranks),
+                  ]}
+                />
+                <FilterSelect
+                  label="排序"
                   value={order}
-                  className={order.startsWith("星级") ? "applied" : ""}
-                  onChange={(e) => changeFilter(sort, e.target.value)}
-                >
-                  {[
-                    "添加时间",
-                    "发表日期",
-                    "最近阅读",
-                    "星级从高到低",
-                    "星级从低到高",
-                  ].map((st) => (
-                    <option key={st}>{st}</option>
-                  ))}
-                </select>
+                  defaultValue="添加时间"
+                  onChange={(v) => changeFilter(sort, v)}
+                  options={[
+                    ["添加时间", "添加时间"],
+                    ["发表时间 ↓", "发表时间 · 最新优先"],
+                    ["发表时间 ↑", "发表时间 · 最早优先"],
+                    ["最近阅读", "最近阅读"],
+                    ["星级从高到低", "星级从高到低"],
+                    ["星级从低到高", "星级从低到高"],
+                  ]}
+                />
                 <button
                   className="columnsButton"
                   title="表格设置"

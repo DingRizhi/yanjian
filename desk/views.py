@@ -401,8 +401,15 @@ def action_for(request, d, action):
     elif action == "bulk":
         return bulk(user, d) or {}
     elif action == "upload":
-        p = item(Paper)
-        store_pdf(p, request.FILES["file"].read(MAX_PDF + 1))
+        data = request.FILES["file"].read(MAX_PDF + 1)
+        with transaction.atomic():
+            p = item(Paper)
+            version = sha256(p.file.name.encode()).hexdigest()[:16] if p.file else ""
+            if d.get("expected_version", version) != version:
+                raise ValueError(
+                    "这篇文献的附件已变化，请核对后重新确认。原附件已保留。"
+                )
+            store_pdf(p, data)
     elif action == "folder":
         with transaction.atomic():
             f = item(Folder) if d.get("id") else Folder(owner=user)

@@ -1,3 +1,4 @@
+import { pdfError } from "./drop";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Advanced } from "./advanced";
 import {
@@ -188,7 +189,12 @@ export function Editor({
   const [busy, setBusy] = useState(false),
     [identifier, setIdentifier] = useState(""),
     [revision, setRevision] = useState(0);
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<File | null>(dialog.file ?? null);
+  const target =
+    kind === "upload" ? state.papers.find((p) => p.id === id) : undefined;
+  const replace = !!target?.saved;
+  const [initialVersion] = useState(target?.file_version);
+  const stale = !!target && initialVersion !== target.file_version;
   const [savedId, setSavedId] = useState(id);
   const screenBinding = state.bindings.find((b) => b.task === "screen");
   const screenModel = state.models.find(
@@ -240,6 +246,7 @@ export function Editor({
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (stale || busy) return;
     const data = new FormData(e.currentTarget);
     const immediate =
       (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ===
@@ -280,9 +287,18 @@ export function Editor({
           const fd = new FormData();
           fd.append("id", String(pk));
           fd.append("file", file);
+          if (target) fd.append("expected_version", target.file_version || "");
           await api("upload", fd);
         }
-        toast(duplicate ? "文献已在个人文献库中" : "已保存");
+        toast(
+          kind === "upload"
+            ? replace
+              ? "PDF 已替换"
+              : "PDF 已上传"
+            : duplicate
+              ? "文献已在个人文献库中"
+              : "已保存",
+        );
         close();
       } else if (
         await run(
@@ -313,8 +329,9 @@ export function Editor({
     }
   }
   function upload(chosen: File | null) {
-    if (chosen && chosen.size > 64 * 1024 * 1024) {
-      toast("文件不能超过 64 MB");
+    if (chosen && pdfError(chosen)) {
+      setFile(null);
+      toast(pdfError(chosen));
       return;
     }
     setFile(chosen);
@@ -324,7 +341,13 @@ export function Editor({
   }
   return (
     <Modal
-      title={(id || kind === "password" ? "编辑" : "添加") + titles[kind]}
+      title={
+        kind === "upload"
+          ? replace
+            ? "替换 PDF"
+            : "上传 PDF"
+          : (id || kind === "password" ? "编辑" : "添加") + titles[kind]
+      }
       close={close}
       wide={kind === "paper" || kind === "feed"}
     >
@@ -599,7 +622,50 @@ export function Editor({
             </div>
           </>
         )}
-        {["paper", "upload"].includes(kind) && (
+        {kind === "upload" && (
+          <>
+            <div className="uploadTarget">
+              <small>目标文献</small>
+              <b>{target?.zh || target?.title || "该文献已不可用"}</b>
+              {target?.zh && <small>{target.title}</small>}
+            </div>
+            <label className="uploadChoice">
+              <FileUp />
+              <b>{file?.name || "点击选择 PDF"}</b>
+              <small>
+                {file
+                  ? (file.size >= 1048576
+                      ? (file.size / 1048576).toFixed(2) + " MB"
+                      : Math.ceil(file.size / 1024) + " KB") + " · 点击重新选择"
+                  : "可直接将文件拖到论文所在行 · 最大 64 MB"}
+              </small>
+              <input
+                type="file"
+                disabled={busy}
+                aria-label="选择 PDF"
+                accept="application/pdf,.pdf"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) upload(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            {stale ? (
+              <p role="alert">
+                此文献的附件刚刚发生变化。请关闭弹窗，核对当前 PDF 后再上传。
+              </p>
+            ) : replace ? (
+              <div className="replaceWarning">
+                这篇论文已有
+                PDF。确认后原附件将被替换，无法撤销。分类、评分和笔记会保留。
+              </div>
+            ) : (
+              <p className="muted">确认后才会将这份 PDF 上传到目标文献。</p>
+            )}
+          </>
+        )}
+        {kind === "paper" && (
           <label className="file">
             <FileUp /> {file?.name || "上传 PDF · 最大 64 MB"}
             <input
@@ -652,10 +718,20 @@ export function Editor({
           <button
             value={kind === "feed" ? "sync" : "save"}
             className="primary"
-            disabled={busy || testing || (kind === "upload" && !file)}
+            disabled={
+              busy ||
+              testing ||
+              (kind === "upload" && (!file || !target || stale))
+            }
           >
             {busy ? (
               <LoaderCircle className="spin" />
+            ) : kind === "upload" ? (
+              replace ? (
+                "确认替换"
+              ) : (
+                "确认上传"
+              )
             ) : kind === "feed" ? (
               "保存并立即检索"
             ) : (
