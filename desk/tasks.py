@@ -18,6 +18,7 @@ from .models import (
 )
 from .network import chat, request, MAX_PDF
 from .sources import search
+from .queue import dispatchable
 from django.db.models import Case, When, Value
 
 PROMPTS = {
@@ -63,12 +64,24 @@ def enqueue(user, kind, paper=None, feed=None, *, fill_only=False):
     ):
         return False
     attrs = dict(owner=user, kind=kind, paper=paper, feed=feed)
-    active = ["queued", "running"]
+    active = ["queued", "running", "paused"]
     if kind == "screen" and Job.objects.filter(**attrs, state="running").exists():
-        active = ["queued"]
+        active = ["queued", "paused"]
     if Job.objects.filter(**attrs, state__in=active).exists():
         return False
-    Job.objects.create(**attrs, fill_only=fill_only)
+    # Reuse a previous failure so that a new attempt clears the failure count.
+    previous = Job.objects.filter(**attrs).first()
+    if previous and previous.state == "failed":
+        Job.objects.filter(pk=previous.pk).update(
+            state="queued",
+            updated=timezone.now(),
+            info="",
+            tokens=0,
+            model="",
+            fill_only=fill_only,
+        )
+    else:
+        Job.objects.create(**attrs, fill_only=fill_only)
     return True
 
 
@@ -292,7 +305,7 @@ def expire_candidates(now):
                     received__lte=now - timedelta(days=days),
                     paper__in=Paper.unhandled(feed.owner),
                 )
-                .exclude(paper__job__state__in=["queued", "running"])
+                .exclude(paper__job__state__in=["queued", "running", "paused"])
                 .select_related("paper")[:200]
             )
             for match in list(matches):
@@ -306,16 +319,22 @@ def expire_candidates(now):
 def schedule():
     now = timezone.localtime()
     expire_candidates(now)
-    for feed in Feed.objects.filter(enabled=True, hour__lte=now.hour):
+    skipped = Job.objects.filter(
+        kind="sync", state="cancelled", updated__date=now.date(), feed__isnull=False
+    ).values("feed_id")
+    for feed in Feed.objects.filter(enabled=True, hour__lte=now.hour).exclude(
+        pk__in=skipped
+    ):
         if not feed.last or timezone.localtime(feed.last).date() < now.date():
             enqueue(feed.owner, "sync", feed=feed)
+    Job.objects.filter(state="cancelled", updated__lt=now - timedelta(days=1)).delete()
     Job.objects.filter(updated__lt=now - timedelta(days=30), state="done").delete()
 
 
 def process_one():
     with transaction.atomic():
         priority = Case(When(kind="sync", then=Value(0)), default=Value(1))
-        job = Job.objects.filter(state="queued").order_by(priority, "id").first()
+        job = dispatchable().order_by(priority, "id").first()
         if not job:
             return False
         job.state = "running"

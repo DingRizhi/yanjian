@@ -7,7 +7,7 @@ export type Feed = {
     days?: number;
     retention?: number;
   };
-  sync_state: "queued" | "running" | null;
+  sync_state: "queued" | "paused" | "running" | null;
   id: number;
   name: string;
   query: string;
@@ -29,6 +29,7 @@ export type Paper = {
   zh: string;
   authors: string;
   date: string;
+  created: string;
   source: string;
   doi: string;
   url: string;
@@ -73,7 +74,8 @@ export type State = {
   models: Model[];
   bindings: { task: string; provider_id: number; prompt: string }[];
   feeds: Feed[];
-  jobs: Job[];
+  jobs: Pick<Job, "id" | "kind" | "paper_id" | "state">[];
+  download_busy: number;
   busy: number;
 };
 export type Dialog = {

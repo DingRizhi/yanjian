@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from .management.commands.invite import issue, history, resolve_legacy
 from .identity import remember
+from .queue import visible_jobs, job_list, control
 from .models import (
     PaperKey,
     Folder,
@@ -169,10 +170,11 @@ def snapshot(user):
             ],
         )
         papers.append(item)
-    jobs = own(Job).filter(paper__trashed_at__isnull=True)
+    jobs = visible_jobs(user)
+    active_jobs = jobs.filter(state__in=["running", "queued"])
     feeds = list(own(Feed).values())
     active = dict(
-        jobs.filter(kind="sync", state__in=["queued", "running"]).values_list(
+        jobs.filter(kind="sync", state__in=["queued", "running", "paused"]).values_list(
             "feed_id", "state"
         )
     )
@@ -190,21 +192,12 @@ def snapshot(user):
         models=list(own(Provider).values("id", "name", "url", "model")),
         bindings=list(own(Binding).values("task", "provider_id", "prompt")),
         jobs=list(
-            jobs.values(
-                "id",
-                "kind",
-                "state",
-                "info",
-                "model",
-                "tokens",
-                "created",
-                "paper_id",
-                "feed_id",
-                "paper__title",
-                "feed__name",
-            )[:150]
+            jobs.filter(kind="download")
+            .exclude(state="done")
+            .values("id", "paper_id", "state", "kind")
         ),
-        busy=jobs.filter(state__in=["running", "queued"]).count(),
+        busy=active_jobs.count(),
+        download_busy=active_jobs.filter(kind="download").count(),
     )
 
 
@@ -271,7 +264,9 @@ def bulk(user, d):
             raise ValueError("评分应为 1 至 5 星，0 表示取消评分")
         qs.update(score=score)
     elif op == "delete":
-        Job.objects.filter(owner=user, paper__in=qs, state="queued").delete()
+        Job.objects.filter(
+            owner=user, paper__in=qs, state__in=["queued", "paused"]
+        ).delete()
         for paper in qs:
             remember(paper, vars(paper))
         qs.update(trashed_at=timezone.now())
@@ -333,6 +328,10 @@ def action_for(request, d, action):
         return {}
     if not user.is_authenticated:
         raise PermissionError
+    if action == "jobs":
+        return job_list(user, d)
+    if action == "job-action":
+        return control(user, d)
     if action == "logout":
         logout(request)
     elif action == "password":
@@ -481,9 +480,14 @@ def action_for(request, d, action):
         enqueue(user, "sync", feed=item(Feed))
     elif action == "retry":
         j = item(Job)
-        if j.state != "failed" or (j.paper_id and j.paper.trashed_at):
-            raise ValueError("任务无法重试")
-        enqueue(user, j.kind, j.paper, j.feed, fill_only=j.fill_only)
+        return control(
+            user,
+            dict(
+                id=j.pk,
+                scope="download" if j.kind == "download" else "background",
+                op="retry",
+            ),
+        )
     else:
         raise ValueError("不支持此操作")
     return {}

@@ -161,6 +161,13 @@ class ExpiredMatch(models.Model):
         unique_together = ("feed", "uid")
 
 
+class QueuePause(Owned):
+    scope = models.CharField(max_length=12)
+
+    class Meta:
+        unique_together = ("owner", "scope")
+
+
 class Job(Owned):
     kind = models.CharField(max_length=24)
     fill_only = models.BooleanField(default=False)

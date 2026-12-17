@@ -238,3 +238,23 @@ article[data-reading="已读"] .overview {
     box-shadow: inset 2px 0 var(--green);
   }
 }
+
+.addedTime {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+}
+.papername .addedTime {
+  display: none;
+}
+.noSource .papername .addedTime {
+  display: block;
+}
+@media (min-width: 621px) and (max-width: 1100px) {
+  .papername .addedTime {
+    display: block;
+  }
+}

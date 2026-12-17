@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Jobs } from "./Jobs";
 import { Invites } from "./Invites";
 import { Advanced } from "./advanced";
 import { VenueMetrics } from "./VenueMetrics";
@@ -185,9 +186,6 @@ function BindingForm({ state, run }: Pick<ToolsProps, "state" | "run">) {
 export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
   const [results, setResults] = useState<Paper[] | null>(null),
     [pending, setPending] = useState(false);
-  const jobs = state.jobs.filter((j) =>
-    page === "下载管理" ? j.kind === "download" : j.kind !== "download",
-  );
   if (page === "个人设置")
     return (
       <section className="tools">
@@ -315,12 +313,18 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                 disabled={!!f.sync_state}
                 onClick={() => run("sync", { id: f.id }, "已加入检索队列")}
               >
-                <RotateCw className={f.sync_state ? "spin" : ""} />
+                {f.sync_state === "paused" ? (
+                  <Pause />
+                ) : (
+                  <RotateCw className={f.sync_state ? "spin" : ""} />
+                )}
                 {f.sync_state === "queued"
                   ? "排队中"
                   : f.sync_state === "running"
                     ? "检索中"
-                    : "立即检索"}
+                    : f.sync_state === "paused"
+                      ? "任务已暂停"
+                      : "立即检索"}
               </button>
               {f.last && (
                 <button className="link" onClick={() => go("订阅收件箱")}>
@@ -429,41 +433,10 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
       </section>
     );
   return (
-    <section className="tools">
-      {!jobs.length && <p>暂无任务</p>}
-      {jobs.map((j) => (
-        <div className="entry" key={j.id}>
-          <div>
-            <b>
-              {tasks[j.kind] || (j.kind === "sync" ? "订阅检索" : "下载 PDF")} ·{" "}
-              {j.paper__title || j.feed__name}
-            </b>
-            <p>
-              {format(j.created)}　{j.model}{" "}
-              {j.tokens ? j.tokens + " tokens" : ""}
-            </p>
-            <p className={j.state === "failed" ? "danger" : ""}>{j.info}</p>
-          </div>
-          {j.state === "failed" ? (
-            <button onClick={() => run("retry", { id: j.id }, "已重新排队")}>
-              重试
-            </button>
-          ) : (
-            <span>
-              {j.state === "queued"
-                ? "排队中"
-                : j.state === "running"
-                  ? "进行中"
-                  : "已完成"}
-            </span>
-          )}
-          {j.kind === "download" && j.state === "done" && (
-            <a href={"/pdf/" + j.paper_id} target="_blank" rel="noreferrer">
-              阅读
-            </a>
-          )}
-        </div>
-      ))}
-    </section>
+    <Jobs
+      scope={page === "下载管理" ? "download" : "background"}
+      state={state}
+      run={run}
+    />
   );
 }

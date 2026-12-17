@@ -675,3 +675,140 @@ class DeskTests(TestCase):
         expire_candidates(timezone.now() + timedelta(days=10))
         self.assertTrue(Paper.objects.get().inbox)
         self.assertFalse(Job.objects.exists())
+
+    def test_queue_overview_and_retry(self):
+        paper = Paper.objects.create(owner=self.a, title="Study", uid="a")
+        other = Job.objects.create(owner=self.b, kind="title", state="failed")
+        download = Job.objects.create(
+            owner=self.a, kind="download", paper=paper, state="failed"
+        )
+        old = Job.objects.create(
+            owner=self.a,
+            kind="summary",
+            paper=paper,
+            state="failed",
+            info="error",
+            fill_only=True,
+        )
+        Job.objects.bulk_create(
+            [
+                Job(owner=self.a, kind="title", state="done", paper=paper)
+                for i in range(160)
+            ]
+        )
+        running = Job.objects.create(
+            owner=self.a, kind="screen", state="running", paper=paper, feed=self.feed
+        )
+
+        def action(op, **data):
+            return self.post("job-action", scope="background", op=op, **data)
+
+        result = self.post("jobs", scope="background").json()
+        self.assertEqual(
+            result["counts"],
+            dict(all=162, done=160, running=1, queued=0, paused=0, failed=1),
+        )
+        self.assertEqual(len(result["rows"]), 25)
+        self.assertEqual(result["rows"][0]["id"], running.pk)
+        self.assertEqual(
+            len(
+                self.post("jobs", scope="background", state="done", page=7).json()[
+                    "rows"
+                ]
+            ),
+            10,
+        )
+        self.assertEqual(
+            self.post("jobs", scope="background", state="failed").json()["rows"][0][
+                "id"
+            ],
+            old.id,
+        )
+        self.assertEqual(self.post("jobs", scope="download").json()["counts"]["all"], 1)
+        self.assertEqual(action("retry", id=other.pk).status_code, 400)
+        self.assertEqual(
+            action(
+                "delete", id=running.pk, confirmed=True, state="running"
+            ).status_code,
+            400,
+        )
+        self.assertEqual(action("retry_failed").json()["count"], 1)
+        old.refresh_from_db()
+        self.assertTrue(old.fill_only)
+        self.assertEqual((old.state, old.info), ("queued", ""))
+        self.assertEqual(action("retry_failed").status_code, 400)
+        self.assertEqual(Job.objects.filter(state="queued").count(), 1)
+        self.assertEqual(action("clear_done").status_code, 400)
+        self.assertEqual(action("clear_done", confirmed=True).json()["count"], 160)
+        self.assertEqual(Job.objects.filter(state="failed").count(), 2)
+        self.assertTrue(Paper.objects.filter(pk=paper.pk).exists())
+
+    @patch("desk.tasks.run", return_value="ok")
+    def test_queue_pause_and_user_scope(self, run):
+        from .tasks import enqueue
+
+        paper = Paper.objects.create(owner=self.a, title="Study", uid="a")
+
+        def action(op, **data):
+            return self.post("job-action", scope="background", op=op, **data)
+
+        enqueue(self.a, "title", paper)
+        j = Job.objects.get()
+        self.assertEqual(action("pause", id=j.pk).status_code, 200)
+        self.assertFalse(enqueue(self.a, "title", paper))
+        self.assertEqual(action("pause_queue").status_code, 200)
+        self.assertTrue(self.post("jobs", scope="background").json()["paused"])
+        enqueue(self.a, "summary", paper)
+        enqueue(self.a, "download", paper)
+        enqueue(self.b, "sync", feed=Feed.objects.create(owner=self.b))
+        self.assertTrue(process_one())
+        self.assertTrue(process_one())
+        self.assertFalse(process_one())
+        self.assertEqual(Job.objects.filter(state="done").count(), 2)
+        self.assertEqual(action("resume_queue").status_code, 200)
+        self.assertTrue(process_one())
+        self.assertFalse(process_one())
+        self.assertEqual(action("resume", id=j.pk).status_code, 200)
+        self.assertTrue(process_one())
+        self.assertEqual(run.call_count, 4)
+
+    @patch("desk.tasks.search")
+    def test_queue_deletion_and_first_timestamp(self, search):
+        from .tasks import enqueue, schedule, sync_feed
+
+        self.feed.sources = ["arXiv"]
+        self.feed.hour = 0
+        self.feed.save()
+
+        def remove(j):
+            return self.post(
+                "job-action",
+                scope="background",
+                op="delete",
+                id=j.pk,
+                state=j.state,
+                confirmed=True,
+            )
+
+        enqueue(self.a, "sync", feed=self.feed)
+        self.assertEqual(remove(Job.objects.get()).status_code, 200)
+        schedule()
+        self.assertEqual(
+            self.post("jobs", scope="background").json()["counts"]["all"], 0
+        )
+        provider = Provider.objects.create(owner=self.a, name="Mock")
+        Binding.objects.create(owner=self.a, task="screen", provider=provider)
+        search.return_value = [self.data]
+        sync_feed(self.feed)
+        row = self.post("state").json()["papers"][0]
+        task = Job.objects.get(kind="screen")
+        self.client.force_login(self.b)
+        self.assertEqual(remove(task).status_code, 400)
+        self.client.force_login(self.a)
+        self.assertEqual(remove(task).status_code, 200)
+        sync_feed(self.feed)
+        self.assertFalse(Job.objects.filter(state="queued").exists())
+        self.post("bulk", op="inbox", value=False, ids=[row["id"]])
+        self.assertEqual(
+            row["created"], self.post("state").json()["papers"][0]["created"]
+        )

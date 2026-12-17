@@ -1,0 +1,154 @@
+.jobPanel,
+.jobError {
+  max-width: 1160px;
+  margin-top: 22px;
+}
+.jobStats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  border-radius: 10px;
+  background: var(--rail);
+  padding: 5px;
+}
+.jobStats button {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 10px clamp(8px, 1.2vw, 21px);
+  color: var(--dim);
+}
+.jobStats span,
+.jobStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.jobStats svg,
+.jobStatus svg {
+  width: 15px;
+  height: 15px;
+}
+.jobStats strong {
+  font-size: 23px;
+  line-height: 1.4;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.jobStats button[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--bg);
+  box-shadow: 0 1px 3px #173e3210;
+}
+.jobStats button[aria-pressed="true"] strong,
+.jobStats button[aria-pressed="true"] span,
+.jobStatus[data-state="done"] {
+  color: var(--green);
+}
+.jobStats button:hover {
+  background: var(--tint);
+}
+.jobStats [data-state="failed"] svg,
+.jobStatus[data-state="failed"],
+.jobDelete:hover svg {
+  color: var(--danger);
+}
+.jobStats [data-state="running"] svg,
+.jobStatus[data-state="running"] {
+  color: var(--unread-ink);
+}
+.jobStats [data-state="paused"] svg,
+.jobStatus[data-state="paused"] {
+  color: var(--reading-ink);
+}
+.jobStats [data-state="done"] svg {
+  color: var(--green);
+}
+.jobToolbar {
+  margin: 20px 0 12px;
+}
+.jobToolbar .link {
+  margin-left: auto;
+}
+.jobHint,
+.queueNote {
+  font-size: 13px;
+  color: var(--dim);
+  margin-bottom: 14px;
+}
+.queueNote {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: var(--reading-bg);
+  color: var(--reading-ink);
+  padding: 10px 14px;
+  border-radius: 6px;
+}
+.jobRow {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 95px;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 15px 4px;
+  align-items: start;
+}
+.jobDetails {
+  overflow-wrap: anywhere;
+}
+.jobMeta,
+.jobStatus,
+.jobDetails p {
+  color: var(--dim);
+  font-size: 13px;
+}
+.jobStatus {
+  line-height: 22px;
+}
+.jobMeta,
+.jobDetails p {
+  margin-top: 4px;
+}
+.jobActions {
+  justify-content: flex-end;
+  gap: 5px;
+  align-self: center;
+  font-size: 13px;
+}
+.jobActions button:not(.icon) {
+  padding: 4px 11px;
+}
+@media (max-width: 760px) {
+  .jobStats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3px;
+  }
+  .jobStats button {
+    padding: 5px 10px;
+  }
+  .jobStats strong {
+    font-size: 20px;
+  }
+  .jobToolbar {
+    gap: 12px;
+  }
+  .jobToolbar .link {
+    margin-left: 0;
+  }
+  .jobRow {
+    grid-template-columns: 1fr auto;
+    gap: 5px;
+    align-items: center;
+  }
+  .jobActions {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .jobDetails {
+    grid-column: 1/-1;
+  }
+}

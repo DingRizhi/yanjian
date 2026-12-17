@@ -77,6 +77,15 @@ const icons = [ScanSearch, Rss, Download, Layers, SlidersHorizontal, UserRound];
 function low(p: Paper) {
   return p.matches.length > 0 && p.matches.every((m) => m.rating === "低相关");
 }
+const addedTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 function inView(p: Paper, page: string) {
   if (page === library[1]) return p.inbox;
   if (p.inbox) return false;
@@ -145,7 +154,9 @@ function App() {
             `${result.missing_abstract} 项缺少原文摘要，已跳过`,
         ];
         toast(notes.filter(Boolean).join("，"));
-      } else if (msg) toast(msg);
+      } else if (action === "job-action" && result.count && msg)
+        toast(msg + "，共 " + result.count + " 项");
+      else if (msg) toast(msg);
       return true;
     } catch (e) {
       toast(errorText(e));
@@ -419,6 +430,15 @@ function Desk({
     );
     const downloading = job && ["running", "queued"].includes(job.state);
     const selectedRow = selected.includes(p.id);
+    const added = p.created && (
+      <time
+        className="addedTime"
+        dateTime={p.created}
+        title="首次添加时间（北京时间）"
+      >
+        添加 {addedTime.format(new Date(p.created))}
+      </time>
+    );
     return (
       <article
         key={p.id}
@@ -460,6 +480,7 @@ function Desk({
               {p.zh && <span>{p.title}</span>}
             </a>
             <p title={p.authors}>{p.authors}</p>
+            {added}
             <div className="chips">
               {p.folders.map((id) => (
                 <button
@@ -520,7 +541,13 @@ function Desk({
           <div className="source">
             <span>{p.source || "—"}</span>
             <VenueMetrics paper={p} />
-            <p>{p.date}</p>
+            {p.date && (
+              <p>
+                {p.source === "arXiv" ? "提交" : p.published ? "发表" : "原文"}{" "}
+                {p.date}
+              </p>
+            )}
+            {added}
           </div>
           <div className="commands">
             <div className="row">
@@ -539,8 +566,18 @@ function Desk({
                 <button
                   className="icon"
                   disabled={downloading}
-                  title={job?.state === "failed" ? "重试下载" : "下载 PDF"}
-                  onClick={() => action("download", null, [p.id])}
+                  title={
+                    job?.state === "paused"
+                      ? "下载已暂停，前往下载管理"
+                      : job?.state === "failed"
+                        ? "重试下载"
+                        : "下载 PDF"
+                  }
+                  onClick={() =>
+                    job?.state === "paused"
+                      ? go("下载管理")
+                      : action("download", null, [p.id])
+                  }
                 >
                   {downloading ? (
                     <LoaderCircle className="spin" />
@@ -692,6 +729,12 @@ function Desk({
               <div className="sectionlabel">发现与管理</div>
               {extras.slice(0, -1).map((v, i) => {
                 const Icon = icons[i];
+                const count =
+                  i === 2
+                    ? s.download_busy
+                    : i === 3
+                      ? s.busy - (s.download_busy || 0)
+                      : 0;
                 return (
                   <button
                     key={v}
@@ -700,7 +743,7 @@ function Desk({
                   >
                     <Icon />
                     {v}
-                    {i === 3 && !!s.busy && <small>{s.busy}</small>}
+                    {count > 0 && <small>{count}</small>}
                   </button>
                 );
               })}
