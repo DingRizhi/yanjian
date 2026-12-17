@@ -104,11 +104,11 @@ function inView(p: Paper, page: string) {
 }
 function App() {
   const [state, setState] = useState<State>(),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useState<ReactNode>(""),
     [failure, fail] = useState(false);
   const timer = useRef(0),
     seq = useRef(0);
-  function toast(value: string) {
+  function toast(value: ReactNode) {
     setMessage(value);
     clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setMessage(""), 4500);
@@ -145,7 +145,27 @@ function App() {
     try {
       const result = await api(action, data);
       await refresh();
-      if (action === "bulk" && result.queued !== undefined) {
+      if (
+        action === "bulk" &&
+        "op" in data &&
+        data.op === "delete" &&
+        "ids" in data
+      ) {
+        const ids = data.ids;
+        toast(
+          <>
+            已移入回收站{" "}
+            <button
+              className="undoTrash"
+              onClick={() =>
+                run("bulk", { op: "restore", ids }, "已恢复到原位置")
+              }
+            >
+              撤销
+            </button>
+          </>,
+        );
+      } else if (action === "bulk" && result.queued !== undefined) {
         const notes = [
           result.queued && `已加入 ${result.queued} 项任务`,
           result.active && `${result.active} 项已在队列中`,
@@ -392,6 +412,7 @@ function Desk({
   async function action(op: string, value?: unknown, ids = selected) {
     if (
       op === "delete" &&
+      !(inbox && ids.length === 1) &&
       !confirm(
         `将 ${ids.length} 篇文献移入回收站？可随时恢复，订阅会跳过这些论文。`,
       )
@@ -400,8 +421,8 @@ function Desk({
     const ok = await run(
       "bulk",
       { op, value, ids },
-      op === "delete"
-        ? "已移入回收站，可从左侧导航恢复"
+      op === "add" && inbox
+        ? "已归类并收入文献库"
         : op in tasks || op === "download"
           ? "任务已加入队列"
           : undefined,
@@ -618,13 +639,23 @@ function Desk({
               change={(value) => action("score", value, [p.id])}
             />
             {inbox && (
-              <button
-                className="link"
-                onClick={() => action("inbox", false, [p.id])}
-              >
-                <Plus />
-                收入文献库
-              </button>
+              <div className="inboxActions">
+                <button
+                  className="link"
+                  onClick={() => edit({ kind: "assign", id: p.id })}
+                >
+                  <FolderPlus />
+                  归类入库
+                </button>
+                <button
+                  className="icon quickTrash"
+                  title="移入回收站"
+                  aria-label="移入回收站"
+                  onClick={() => action("delete", null, [p.id])}
+                >
+                  <Trash2 />
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -1142,8 +1173,21 @@ function Desk({
             </div>
           </Modal>
         ) : dialog.kind === "assign" ? (
-          <Modal title="管理分类" close={() => edit(null)}>
+          <Modal
+            title={inbox ? "归类入库" : "管理分类"}
+            close={() => edit(null)}
+          >
             <div className="menu">
+              {inbox && (
+                <button
+                  onClick={() =>
+                    action("inbox", false, current ? [current.id] : selected)
+                  }
+                >
+                  <Plus />
+                  仅收入文献库<span>暂不分类</span>
+                </button>
+              )}
               {s.folders.map((f) => {
                 const ids = current ? [current.id] : selected;
                 const included = ids.every((id) =>
@@ -1158,7 +1202,9 @@ function Desk({
                   >
                     {included ? <Check /> : <Folder />}
                     {folderPath(f.id)}
-                    <span>{included ? "移出" : "加入"}</span>
+                    <span>
+                      {included ? "移出" : inbox ? "归类入库" : "加入"}
+                    </span>
                   </button>
                 );
               })}

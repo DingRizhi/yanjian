@@ -258,3 +258,42 @@ article[data-reading="已读"] .overview {
     display: block;
   }
 }
+.inboxActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  justify-content: space-between;
+  max-width: 116px;
+}
+.inboxActions button.link {
+  font-weight: 550;
+  gap: 4px;
+}
+.inboxActions .quickTrash {
+  color: var(--danger);
+}
+.inboxActions .quickTrash:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.inboxActions svg {
+  width: 16px;
+  height: 16px;
+}
+.toast button.undoTrash {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  text-decoration: underline;
+  padding: 0 0 0 12px;
+}
+@media (max-width: 620px) {
+  .commands:has(.inboxActions) {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .inboxActions {
+    margin: 0;
+  }
+}
