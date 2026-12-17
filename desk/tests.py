@@ -961,3 +961,73 @@ class DeskTests(TestCase):
             self.assertFalse(p.automatic_file)
             self.assertIn(b"Updated", Path(p.file.path).read_bytes())
             self.assertEqual(upload(version).status_code, 400)
+
+    @override_settings(LOCAL_MODEL_URL="http://127.0.0.1:11439/v1")
+    @patch("desk.tasks.chat", return_value=("图 3. (A) 模型框架。(B) 自适应表示。", 11))
+    def test_caption_translation(self, chat):
+        from .figures import candidates
+        from django.conf import settings
+
+        original = (
+            "Figure 3. Overview of our framework. " + "token " * 70 + "transitions."
+        )
+        block = (
+            '<block xMin="60" yMin="380" xMax="550" yMax="430">' + original + "</block>"
+        )
+        xml = (
+            '<doc><page width="610" height="800">' + block + "</page></doc>"
+        ).encode()
+        self.assertEqual(next(candidates(xml))[3], original)
+        fig = {"caption": original, "page": 4, "number": "3"}
+        model = Provider.objects.create(
+            owner=self.a, url=settings.LOCAL_MODEL_URL, model="test"
+        )
+        Binding.objects.create(owner=self.a, provider=model, task="translation")
+        pref = TranslationPreference.objects.create(owner=self.a, mode="all")
+        p = Paper.objects.create(owner=self.a, title="Paper", uid="paper")
+        with TemporaryDirectory() as path, override_settings(MEDIA_ROOT=path), patch(
+            "desk.views.extract", return_value=fig
+        ), patch("desk.tasks.extract", return_value=fig):
+            store_pdf(p, b"%PDF-1.4\n%%EOF")
+
+            def preview():
+                return self.post("figure", id=p.pk, auto_caption=True).json()
+
+            self.assertTrue(preview()["queued"])
+            self.assertFalse(preview()["queued"])
+            self.assertTrue(process_one())
+            self.assertEqual(json.loads(chat.call_args.args[2]), {"caption": original})
+            self.assertFalse(preview()["queued"])
+            row = self.post("state").json()["papers"][0]
+            self.assertTrue(row["caption_zh"].startswith("图 3"))
+            self.assertEqual(row["translation"], "")
+            self.assertEqual(chat.call_count, 1)
+            self.client.force_login(self.b)
+            self.assertEqual(
+                self.post("caption", id=p.pk, version=row["file_version"]).status_code,
+                400,
+            )
+            self.client.force_login(self.a)
+            store_pdf(p, b"%PDF-1.4\nnew\n%%EOF")
+            self.assertEqual(Paper.objects.get().caption_zh, "")
+            self.assertEqual(
+                self.post("caption", id=p.pk, version=row["file_version"]).status_code,
+                400,
+            )
+            self.assertTrue(preview()["queued"])
+            model.url = "https://example.org/v1"
+            model.save()
+            process_one()
+            self.assertEqual(chat.call_count, 1)
+            self.assertFalse(preview()["queued"])
+            version = self.post("state").json()["papers"][0]["file_version"]
+            self.assertEqual(
+                self.post("caption", id=p.id, version=version).status_code, 200
+            )
+            chat.side_effect = lambda *args: (
+                store_pdf(p, b"%PDF-1.4\nthird\n%%EOF") or "旧图注",
+                1,
+            )
+            process_one()
+            self.assertEqual(Paper.objects.get().caption_zh, "")
+            self.assertEqual(chat.call_count, 2)

@@ -208,7 +208,11 @@ export function Jobs({ scope, state, run }: Props) {
               <div className="jobDetails">
                 <b>
                   {tasks[j.kind] ||
-                    (j.kind === "sync" ? "订阅检索" : "下载 PDF")}{" "}
+                    (j.kind === "caption"
+                      ? "图注翻译"
+                      : j.kind === "sync"
+                        ? "订阅检索"
+                        : "下载 PDF")}{" "}
                   · {j.paper__title || j.feed__name}
                 </b>
                 <div className="jobMeta">

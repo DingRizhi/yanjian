@@ -385,3 +385,23 @@ article[data-score]:not([data-score="0"]):not(.selected):hover {
 .methodPreview dialog::backdrop {
   background: #091511a6;
 }
+.methodPreview .captionTools {
+  gap: 14px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.methodPreview .captionTools .link {
+  padding: 2px 0;
+}
+.methodPreview .captionTools svg {
+  width: 15px;
+  height: 15px;
+}
+.methodPreview figcaption {
+  white-space: pre-wrap;
+}
+.methodPreview figcaption.translatedCaption {
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.8;
+}

@@ -37,6 +37,8 @@ from .tasks import (
     FIELDS,
     enqueue,
     auto_download,
+    automatic_caption,
+    caption_binding,
     enrich,
     translation_tasks,
     find_paper,
@@ -156,6 +158,7 @@ def snapshot(user):
                 "star",
                 "score",
                 "pinned_at",
+                "caption_zh",
                 "opened",
                 "status",
                 "created",
@@ -201,7 +204,7 @@ def snapshot(user):
         models=list(own(Provider).values("id", "name", "url", "model")),
         bindings=list(own(Binding).values("task", "provider_id", "prompt")),
         jobs=list(
-            jobs.filter(kind="download")
+            jobs.filter(kind__in=["download", "caption"])
             .exclude(state="done")
             .values("id", "paper_id", "state", "kind")
         ),
@@ -385,7 +388,40 @@ def action_for(request, d, action):
         p = own(Paper).get(pk=d["id"], trashed_at=None)
         if not p.file or not p.file.storage.exists(p.file.name):
             raise ValueError("请先下载或上传 PDF")
-        return {"figure": extract(p.file.path)}
+        figure = extract(p.file.path)
+        queued = False
+        if (
+            figure
+            and d.get("auto_caption") is True
+            and not p.caption_zh
+            and automatic_caption(p, caption_binding(user))
+        ):
+            with transaction.atomic():
+                if (
+                    own(Paper)
+                    .filter(pk=p.pk, trashed_at=None, file=p.file.name, caption_zh="")
+                    .exists()
+                    and not own(Job)
+                    .filter(
+                        kind="caption",
+                        paper=p,
+                        state__in=["failed", "paused", "running", "queued"],
+                    )
+                    .exists()
+                ):
+                    queued = enqueue(user, "caption", p, fill_only=True)
+        return {"figure": figure, "queued": queued}
+    elif action == "caption":
+        with transaction.atomic():
+            p = own(Paper).get(pk=d["id"], trashed_at=None)
+            if (
+                not p.file
+                or d.get("version") != sha256(p.file.name.encode()).hexdigest()[:16]
+            ):
+                raise ValueError("PDF 已更新，请刷新页面后重试")
+            if not caption_binding(user):
+                raise ValueError("请在「模型管理」中绑定摘要翻译模型")
+            enqueue(user, "caption", p)
     elif action == "lookup":
         return lookup(required(d, "identifier"))
     elif action == "search":

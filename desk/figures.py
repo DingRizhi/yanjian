@@ -86,7 +86,7 @@ def candidates(xml):
                 continue
             scale = 2100 / max(width, height)
             crop = [round(t * scale) for t in (left, top, right - left, y - top - 1)]
-            yield score, number, match[1], text[:360], crop
+            yield score, number, match[1], text, crop
 
 
 @lru_cache(maxsize=16)

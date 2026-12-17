@@ -22,6 +22,7 @@ export type Model = { id: number; name: string; url: string; model: string };
 export type Paper = {
   pinned_at: string | null;
   file_version: string;
+  caption_zh: string;
   venue?: { kind?: string; issns?: string[] };
   metrics?: { impact_factor?: string; year?: number; ccf?: string };
   published?: boolean;

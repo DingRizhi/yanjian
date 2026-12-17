@@ -82,6 +82,7 @@ class Feed(Owned):
 
 class Paper(Owned):
     pinned_at = models.DateTimeField(null=True, blank=True)
+    caption_zh = models.TextField(blank=True)
     automatic_file = models.BooleanField(default=False)
     trashed_at = models.DateTimeField(null=True, blank=True, db_index=True)
     restored = models.BooleanField(default=False)

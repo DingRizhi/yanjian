@@ -740,7 +740,19 @@ function Desk({
                 ),
             )}
             {p.saved ? (
-              <MethodFigure id={p.id} key={p.file_version} />
+              <MethodFigure
+                key={p.file_version}
+                paper={p}
+                job={
+                  s.jobs.find(
+                    (j) => j.kind === "caption" && j.paper_id === p.id,
+                  )?.state
+                }
+                configured={s.bindings.some((b) => b.task === "translation")}
+                refresh={refresh}
+                run={run}
+                go={go}
+              />
             ) : p.pdf ? (
               <div className="figureLink">
                 {downloading ? (
