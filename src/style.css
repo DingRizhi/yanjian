@@ -1223,3 +1223,37 @@ summary {
     justify-self: start;
   }
 }
+
+.inboxNav {
+  position: relative;
+}
+.inboxNav .icon {
+  position: absolute;
+  right: 0;
+  top: 5px;
+}
+.feedGroups {
+  max-height: min(26vh, 280px);
+  overflow: auto;
+  margin: 2px 0 4px 19px;
+  border-left: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+.feedGroups button {
+  padding: 6px 28px 6px 13px;
+  font-size: 13px;
+  gap: 8px;
+}
+.feedGroups svg {
+  width: 14px;
+}
+.feedGroups span,
+.heading h1 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.heading > span,
+.top .link {
+  flex-shrink: 0;
+}

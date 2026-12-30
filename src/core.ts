@@ -18,7 +18,13 @@ export type Feed = {
   note: string;
   last: string | null;
 };
-export type Model = { id: number; name: string; url: string; model: string };
+export type Model = {
+  id: number;
+  name: string;
+  url: string;
+  model: string;
+  local: boolean;
+};
 export type Paper = {
   pinned_at: string | null;
   file_version: string;
@@ -48,7 +54,7 @@ export type Paper = {
   saved: boolean;
   inbox: boolean;
   opened: string | null;
-  matches: { feed: string; rating: string; reason: string }[];
+  matches: { feed_id: number; feed: string; rating: string; reason: string }[];
 };
 export type Job = {
   id: number;

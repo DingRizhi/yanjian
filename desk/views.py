@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from .management.commands.invite import issue, history, resolve_legacy
 from .identity import remember
+from .local_model import manage
 from .figures import extract
 from .queue import visible_jobs, job_list, control
 from .models import (
@@ -174,8 +175,14 @@ def snapshot(user):
             ),
             folders=[f.pk for f in p.folders.all()],
             matches=[
-                dict(feed=m.feed.name, rating=m.rating, reason=m.reason)
+                dict(
+                    feed_id=m.feed_id,
+                    feed=m.feed.name,
+                    rating=m.rating,
+                    reason=m.reason,
+                )
                 for m in p.match_set.all()
+                if m.feed.owner_id == user.pk
             ],
         )
         papers.append(item)
@@ -201,7 +208,15 @@ def snapshot(user):
         trash=trash,
         folders=list(own(Folder).values("id", "name", "parent_id")),
         feeds=feeds,
-        models=list(own(Provider).values("id", "name", "url", "model")),
+        models=[
+            dict(
+                m,
+                local=bool(
+                    settings.LOCAL_MODEL_URL and m["url"] == settings.LOCAL_MODEL_URL
+                ),
+            )
+            for m in own(Provider).values("id", "name", "url", "model")
+        ],
         bindings=list(own(Binding).values("task", "provider_id", "prompt")),
         jobs=list(
             jobs.filter(kind__in=["download", "caption"])
@@ -488,6 +503,8 @@ def action_for(request, d, action):
         p.save()
     elif action == "test":
         chat(item(Provider), "Reply with OK.", "ping")
+    elif action == "local-model":
+        return manage(item(Provider), user.is_staff, d.get("op"), d.get("gpu"))
     elif action == "bindings":
         with transaction.atomic():
             if "auto_translate" in d:

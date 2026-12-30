@@ -108,7 +108,15 @@ export function Sidebar({
       result.set(name, s.papers.filter((p) => inView(p, name)).length);
     }
     for (const p of s.papers) {
-      if (p.inbox) continue;
+      if (p.inbox) {
+        for (const m of p.matches) {
+          const name = "feed:" + m.feed_id;
+          result.set(name, (result.get(name) ?? 0) + 1);
+        }
+        if (!p.matches.length)
+          result.set("feed:0", (result.get("feed:0") ?? 0) + 1);
+        continue;
+      }
       for (const id of p.folders) {
         const name = "#" + id;
         result.set(name, (result.get(name) ?? 0) + 1);
@@ -233,6 +241,10 @@ export function Sidebar({
   }
 
   const downloads = s.download_busy || 0;
+  const feeds = s.feeds.map(({ id, name, query }) => ({ id, name, query }));
+  if (counts.has("feed:0"))
+    feeds.push({ id: 0, name: "无来源订阅", query: "" });
+  const showFeeds = !closed.includes("订阅收件箱");
   const busy: Record<string, number | undefined> = {
     下载管理: downloads,
     后台任务: s.busy - downloads,
@@ -262,11 +274,43 @@ export function Sidebar({
           {entry("全部文献", Library)}
           {!closed.includes("文献库") && (
             <>
-              {entry(
-                "订阅收件箱",
-                Inbox,
-                counts.get("订阅收件箱"),
-                "inboxTone",
+              <div className="inboxNav">
+                {entry(
+                  "订阅收件箱",
+                  Inbox,
+                  counts.get("订阅收件箱"),
+                  "inboxTone",
+                )}
+                {!!feeds.length && (
+                  <button
+                    className="icon"
+                    aria-label="按订阅分组"
+                    aria-expanded={showFeeds}
+                    onClick={() => toggle("订阅收件箱")}
+                  >
+                    {showFeeds ? <ChevronDown /> : <ChevronRight />}
+                  </button>
+                )}
+              </div>
+              {showFeeds && !!feeds.length && (
+                <div className="feedGroups">
+                  {feeds.map((f) => {
+                    const route = "feed:" + f.id;
+                    return (
+                      <button
+                        key={route}
+                        title={[f.name, f.query].filter(Boolean).join(" · ")}
+                        className={page === route ? "active" : ""}
+                        aria-current={page === route ? "page" : undefined}
+                        onClick={() => go(route)}
+                      >
+                        <Rss />
+                        <span>{f.name}</span>
+                        <small>{counts.get(route) ?? 0}</small>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
               {entry("未分类", FolderOpen, counts.get("未分类"), "unfiledTone")}
             </>

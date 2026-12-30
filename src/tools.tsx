@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Jobs } from "./Jobs";
+import { LocalModel } from "./LocalModel";
 import { Invites } from "./Invites";
 import { Advanced } from "./advanced";
 import { VenueMetrics } from "./VenueMetrics";
@@ -220,29 +221,37 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
           </p>
         )}
         {state.models.map((m) => (
-          <div className="entry" key={m.id}>
-            <div>
-              <b>
-                {m.name} · {m.model}
-              </b>
-              <p>{m.url}</p>
+          <div className="modelEntry" key={m.id}>
+            <div className="entry">
+              <div>
+                <b>
+                  {m.name} · {m.model}
+                </b>
+                <p>{m.url}</p>
+              </div>
+              <div className="row">
+                <button
+                  disabled={pending}
+                  title={
+                    m.local ? "会发送推理请求，可能按需加载模型" : undefined
+                  }
+                  onClick={async () => {
+                    setPending(true);
+                    await run("test", { id: m.id }, "模型连接成功");
+                    setPending(false);
+                  }}
+                >
+                  测试连接
+                </button>
+                <button onClick={() => edit({ kind: "model", id: m.id })}>
+                  <PenLine />
+                  编辑
+                </button>
+              </div>
             </div>
-            <div className="row">
-              <button
-                disabled={pending}
-                onClick={async () => {
-                  setPending(true);
-                  await run("test", { id: m.id }, "模型连接成功");
-                  setPending(false);
-                }}
-              >
-                测试连接
-              </button>
-              <button onClick={() => edit({ kind: "model", id: m.id })}>
-                <PenLine />
-                编辑
-              </button>
-            </div>
+            {m.local && (
+              <LocalModel key={m.url + m.model} model={m} admin={state.admin} />
+            )}
           </div>
         ))}
         <BindingForm
@@ -362,7 +371,7 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                       : "立即检索"}
               </button>
               {f.last && (
-                <button className="link" onClick={() => go("订阅收件箱")}>
+                <button className="link" onClick={() => go("feed:" + f.id)}>
                   查看收件箱
                 </button>
               )}

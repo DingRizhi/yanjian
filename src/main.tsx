@@ -223,12 +223,15 @@ function Desk({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const inbox = page === "订阅收件箱",
+  const feedId = page.startsWith("feed:") ? Number(page.slice(5)) : null,
+    feed = s.feeds.find((f) => f.id === feedId),
+    inbox = page === "订阅收件箱" || feedId !== null,
     trash = page === "回收站",
     unfiled = page === "未分类",
     tool = isTool(page),
     folder = s.folders.find((f) => "#" + f.id === page);
-  const title = folder?.name || page;
+  const title =
+    feedId !== null ? feed?.name || "无来源订阅" : folder?.name || page;
   const folderMap = new Map(s.folders.map((f) => [f.id, f]));
   function folderPath(id: number) {
     const names: string[] = [];
@@ -276,14 +279,26 @@ function Desk({
   }
   useEffect(() => {
     if (page.startsWith("#") && !folder) go("全部文献");
-  }, [folder, page]);
+    if (feedId && !feed) go("订阅收件箱");
+    if (feedId === 0 && !s.papers.some((p) => p.inbox && !p.matches.length))
+      go("订阅收件箱");
+  }, [folder, page, feedId, feed, s.papers]);
   useEffect(() => {
     if (Number(category) && !s.folders.some((f) => f.id === Number(category)))
       setCategory("");
   }, [category, s.folders]);
-  const filtered = s.papers.filter(
+  const candidates =
+    feedId === null
+      ? s.papers.filter((p) => inView(p, page))
+      : s.papers.flatMap((p) => {
+          if (!p.inbox) return [];
+          if (!feedId) return p.matches.length ? [] : [p];
+          const matches = p.matches.filter((m) => m.feed_id === feedId);
+          return matches.length ? [{ ...p, matches }] : [];
+        });
+  const hiddenLow = inbox && !relevance ? candidates.filter(low).length : 0;
+  const filtered = candidates.filter(
     (p) =>
-      inView(p, page) &&
       (!rank ||
         (rank === "published" ? p.published : p.ranks?.includes(rank))) &&
       (!status || p.status === status) &&
@@ -471,7 +486,7 @@ function Desk({
                 ))}
               {inbox &&
                 p.matches.map((m) => (
-                  <span key={m.feed + m.rating} title={m.reason}>
+                  <span key={m.feed_id} title={m.reason}>
                     {m.feed} · {m.rating}
                   </span>
                 ))}
@@ -631,7 +646,7 @@ function Desk({
             {p.matches.map(
               (m) =>
                 m.reason && (
-                  <p key={m.feed}>
+                  <p key={m.feed_id}>
                     <b>
                       {m.feed} · {m.rating}
                     </b>
@@ -713,6 +728,14 @@ function Desk({
           </button>
           <span>{tool ? "工作台" : "文献库"}</span>
           <ChevronRight />
+          {feedId !== null && (
+            <>
+              <button className="link" onClick={() => go("订阅收件箱")}>
+                订阅收件箱
+              </button>
+              <ChevronRight />
+            </>
+          )}
           <b>{title}</b>
           <button
             className="icon theme"
@@ -763,20 +786,17 @@ function Desk({
                   已收入文献库，尚未归入任何分类。点击论文下方的「归类」，或勾选多篇批量归类。
                 </p>
               )}
-              {inbox &&
-                !relevance &&
-                s.papers.some((p) => p.inbox && low(p)) && (
-                  <p className="navHint">
-                    已隐藏 {s.papers.filter((p) => p.inbox && low(p)).length}{" "}
-                    篇低相关候选。
-                    <button
-                      className="link"
-                      onClick={() => changeFilter(setRelevance, "全部")}
-                    >
-                      显示全部相关性
-                    </button>
-                  </p>
-                )}
+              {hiddenLow > 0 && (
+                <p className="navHint">
+                  已隐藏 {hiddenLow} 篇低相关候选。
+                  <button
+                    className="link"
+                    onClick={() => changeFilter(setRelevance, "全部")}
+                  >
+                    显示全部相关性
+                  </button>
+                </p>
+              )}
               <div className="toolbar">
                 <label className="search">
                   <Search />

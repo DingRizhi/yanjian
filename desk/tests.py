@@ -68,6 +68,21 @@ class DeskTests(TestCase):
         self.assertTrue(Match.objects.filter(feed=other).exists())
         self.assertFalse(Paper.objects.filter(title="expired").exists())
 
+    def test_inbox_groups_keep_distinct_matches_with_the_same_name(self):
+        other = Feed.objects.create(owner=self.a, name=self.feed.name, query="other")
+        accept(self.feed, self.data)
+        accept(other, self.data)
+        Match.objects.filter(feed=other).update(rating="低相关")
+        papers = self.post("state").json()["papers"]
+        self.assertEqual(len(papers), 1)
+        self.assertEqual(
+            {m["feed_id"]: m["rating"] for m in papers[0]["matches"]},
+            {self.feed.id: "待确认", other.id: "低相关"},
+        )
+        self.feed.delete()
+        other.delete()
+        self.assertEqual(self.post("state").json()["papers"][0]["matches"], [])
+
     def test_personal_scores(self):
         paper = Paper.objects.create(
             owner=self.a, uid="one", title="Study", status="已读", star=True

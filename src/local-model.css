@@ -1,0 +1,65 @@
+.modelEntry {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 18px;
+}
+.modelEntry .entry {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.localToggle {
+  margin-top: 11px;
+}
+.localToggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.localBody {
+  margin-top: 12px;
+  display: grid;
+  gap: 12px;
+  padding: 15px;
+  border-radius: 10px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.localBody .online {
+  color: var(--green);
+}
+.localState b::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: currentColor;
+}
+.localBody p.danger {
+  color: var(--danger);
+}
+.gpuCards {
+  display: grid;
+  gap: 9px;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+}
+.gpuCards button {
+  display: grid;
+  justify-content: stretch;
+  text-align: left;
+  gap: 3px;
+  white-space: normal;
+}
+.gpuCards button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--green);
+  color: var(--green);
+}
+.gpuCards button:disabled {
+  opacity: 1;
+}
+.gpuCards span {
+  font-size: 12px;
+}
+.gpuCards meter {
+  width: 100%;
+}
