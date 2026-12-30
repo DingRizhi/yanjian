@@ -74,6 +74,19 @@ systemctl --user enable --now yanjian yanjian-worker
 loginctl enable-linger "$USER"
 ```
 
+### 一键启停
+
+安装好上述用户服务后，在服务器项目根目录运行 `./yanjian.sh`，按 `1` 启动、`2` 重启、`3` 停止、`4` 查看状态或 `0` 退出。也可以直接执行命令：
+
+```bash
+./yanjian.sh start
+./yanjian.sh restart
+./yanjian.sh stop
+./yanjian.sh status
+```
+
+脚本只管理 Web 和后台 worker，不会启动、重启或停止 Ollama / Qwen，也不会改变开机自启设置。`status` 会分别显示两个服务的状态，两者均为 `active` 时返回 0。
+
 升级时先备份 data/，再更新依赖、重新构建前端和运行 migrate，最后执行 systemctl --user restart yanjian yanjian-worker。data/secret 用于密钥加密和会话签名，备份时需与数据库及 PDF 一并妥善保存。服务默认只允许启动一个 worker，重启时会恢复未完成的任务。
 
 ## 文献、模型与订阅说明
