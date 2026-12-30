@@ -459,12 +459,16 @@ export function Editor({
             </label>
             <label>
               检索词
-              <input
+              <textarea
                 required
                 name="query"
+                rows={3}
                 defaultValue={feed?.query}
                 placeholder="例如 brain MRI synthesis"
               />
+              <span className="hint">
+                可用英文双引号匹配短语，用大写 AND、OR 和括号组合检索词。
+              </span>
             </label>
             <Advanced feed={feed} subscription />
             <label>

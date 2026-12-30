@@ -25,21 +25,63 @@ def clean(value):
     return " ".join(html.unescape(re.sub("<[^>]+>", " ", value or "")).split())
 
 
-def arxiv(query, by_id=False, limit=10, since=None, published=False):
-    terms = re.findall(r'"[^"]+"|\S+', query)
+def query_expression(query, source, title_abstract=False):
+    """Keep Boolean groups intact and make adjacent terms an implicit AND."""
+    if title_abstract and any(c in query for c in ",:|"):
+        raise ValueError(
+            "标题和摘要检索请用 AND、OR 连接关键词，不使用英文逗号、冒号或竖线"
+        )
+    parts = []
+    depth = 0
+    need_term = True
+    for token in re.findall(r'"[^"]*"|[()]|[^\s"()]+|"', query):
+        if token in ("AND", "OR", ")"):
+            if need_term or (token == ")" and not depth):
+                raise ValueError("请检查检索词的括号和 AND、OR 的位置")
+            if token == ")":
+                depth -= 1
+            else:
+                need_term = True
+            parts.append(token)
+            continue
+        if not need_term:
+            parts.append("AND")
+        if token == "(":
+            depth += 1
+            need_term = True
+        else:
+            if not token.strip('"').strip():
+                raise ValueError("请检查检索词中的英文双引号")
+            need_term = False
+            if source == "arXiv":
+                token = (
+                    f"(ti:{token} OR abs:{token})" if title_abstract else "all:" + token
+                )
+            elif source == "PubMed":
+                token += "[tiab]"
+        parts.append(token)
+    if need_term or depth:
+        raise ValueError("请补全检索词并检查括号是否成对")
+    return " ".join(parts).replace("( ", "(").replace(" )", ")")
+
+
+def arxiv(
+    query, by_id=False, limit=10, since=None, published=False, title_abstract=False
+):
     opts = (
         {"id_list": query}
         if by_id
         else {
-            "search_query": " AND ".join("all:" + term for term in terms),
+            "search_query": query_expression(query, "arXiv", title_abstract),
             "sortBy": "submittedDate",
             "sortOrder": "descending",
         }
     )
     if since and not by_id:
-        opts[
-            "search_query"
-        ] += f" AND submittedDate:[{since:%Y%m%d}0000 TO {timezone.localdate():%Y%m%d}2359]"
+        opts["search_query"] = (
+            f"({opts['search_query']}) AND "
+            f"submittedDate:[{since:%Y%m%d}0000 TO {timezone.localdate():%Y%m%d}2359]"
+        )
     root = ET.fromstring(
         get("https://export.arxiv.org/api/query", max_results=limit, **opts).content
     )
@@ -65,7 +107,7 @@ def arxiv(query, by_id=False, limit=10, since=None, published=False):
     return result
 
 
-def openalex(query, limit=10, since=None, published=False):
+def openalex(query, limit=10, since=None, published=False, title_abstract=False):
     filters = ["to_publication_date:" + timezone.localdate().isoformat()]
     if since:
         filters.append("from_publication_date:" + since.isoformat())
@@ -77,9 +119,13 @@ def openalex(query, limit=10, since=None, published=False):
                 "is_retracted:false",
             ]
         )
+    if title_abstract:
+        filters.append(
+            "title_and_abstract.search:" + query_expression(query, "OpenAlex", True)
+        )
     items = get(
         "https://api.openalex.org/works",
-        search=query,
+        search=None if title_abstract else query,
         per_page=limit,
         filter=",".join(filters),
         sort="publication_date:desc",
@@ -135,7 +181,9 @@ def openalex(query, limit=10, since=None, published=False):
     return result
 
 
-def pubmed(query, limit=10, since=None, published=False):
+def pubmed(query, limit=10, since=None, published=False, title_abstract=False):
+    if title_abstract:
+        query = query_expression(query, "PubMed", True)
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
     ids = get(
         base + "esearch.fcgi",
@@ -262,7 +310,11 @@ def search(source, query, filters):
     ranks = set(filters.get("ranks", []))
     limit = filters.get("limit", 10)
     rows = SOURCES[source](
-        query, limit=100 if ranks else limit, since=since, published=published
+        query,
+        limit=100 if ranks else limit,
+        since=since,
+        published=published,
+        title_abstract=filters.get("title_abstract", False),
     )
     return [
         p

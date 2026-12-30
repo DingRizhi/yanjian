@@ -155,7 +155,7 @@ def store_pdf(paper, data, *, replace=True, automatic=False):
 
 
 @transaction.atomic
-def accept(feed, data):
+def accept(feed, data, *, queue_models=True):
     if (
         not data["title"]
         or PaperKey.objects.filter(
@@ -201,7 +201,7 @@ def accept(feed, data):
     if new_link:
         auto_download(paper)
     _, created = Match.objects.get_or_create(feed=feed, paper=paper)
-    if created:
+    if created and queue_models:
         mode = TranslationPreference.for_user(feed.owner)
         if mode == "all" or (mode == "filtered" and not feed.criteria):
             enrich(paper)
@@ -213,10 +213,12 @@ def accept(feed, data):
     return int(created)
 
 
-def sync_feed(feed):
+def sync_feed(feed, *, queue_models=True):
+    """Allow an initial metadata import without dispatching inference jobs."""
     notes = []
     if (
-        feed.criteria
+        queue_models
+        and feed.criteria
         and Binding.objects.filter(owner=feed.owner, task="screen").exists()
     ):
         # A subscription can collect candidates before the user chooses a model.
@@ -231,8 +233,12 @@ def sync_feed(feed):
     failures = 0
     for name in feed.sources:
         try:
-            rows = search(name, feed.query, feed.filters)
-            count = sum(accept(feed, row) for row in rows)
+            # An explicitly selected preprint source has no publication ranks.
+            filters = feed.filters
+            if name == "arXiv" and len(feed.sources) > 1:
+                filters = dict(filters, published=False, ranks=[])
+            rows = search(name, feed.query, filters)
+            count = sum(accept(feed, row, queue_models=queue_models) for row in rows)
             notes.append(
                 f"{name} 匹配 {len(rows)} 篇，新增 {count} 篇，跳过 {len(rows)-count} 篇"
             )

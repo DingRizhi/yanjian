@@ -18,14 +18,8 @@ export function Advanced({
       setLevels([]);
       return;
     }
-    const indexed = chosen.filter((s) => s !== "arXiv");
-    choose(
-      indexed.length
-        ? indexed
-        : subscription
-          ? ["PubMed", "OpenAlex"]
-          : ["OpenAlex"],
-    );
+    if (!chosen.some((s) => s !== "arXiv"))
+      choose(subscription ? [...chosen, "PubMed", "OpenAlex"] : ["OpenAlex"]);
   }
   return (
     <>
@@ -37,15 +31,14 @@ export function Advanced({
                 name="sources"
                 type="checkbox"
                 value={s}
-                disabled={published && s === "arXiv"}
                 checked={chosen.includes(s)}
-                onChange={(e) =>
-                  choose(
-                    e.target.checked
-                      ? [...chosen, s]
-                      : chosen.filter((v) => v !== s),
-                  )
-                }
+                onChange={(e) => {
+                  const next = e.target.checked
+                    ? [...chosen, s]
+                    : chosen.filter((v) => v !== s);
+                  choose(next);
+                  if (!next.some((v) => v !== "arXiv")) setPublished(false);
+                }}
               />
               {s}
             </label>
@@ -70,6 +63,8 @@ export function Advanced({
         open={
           !!(
             options.published ||
+            options.title_abstract ||
+            options.priority ||
             options.days ||
             options.retention ||
             (options.limit && options.limit !== 10)
@@ -86,11 +81,19 @@ export function Advanced({
           <label className="check">
             <input
               type="checkbox"
+              name="title_abstract"
+              defaultChecked={options.title_abstract}
+            />
+            仅检索标题和摘要
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
               name="published"
               checked={published}
               onChange={(e) => setPublished(e.target.checked)}
             />
-            仅已发表
+            {subscription ? "PubMed 和 OpenAlex 仅收录已发表论文" : "仅已发表"}
           </label>
           <div className="row">
             {Object.entries(ranks).map(([code, label]) => (
@@ -114,9 +117,12 @@ export function Advanced({
             ))}
           </div>
           <p className="hint">
-            分级满足任一项即可。启用后仅查正式出版记录，跳过 arXiv。CCF A 按
-            2026 版刊会名称匹配，会议需核实长文类型。SCIE 期刊按 2025
-            年中科院大类或 JCR 任一学科 Q1 筛选。
+            {subscription
+              ? "勾选 arXiv 可同时接收预印本，预印本不受刊会分级限制。"
+              : "启用刊会筛选后跳过 arXiv。"}
+            分级满足任一项即可。CCF A 按 2026
+            版刊会名称匹配，会议需核实长文类型。SCIE 期刊按 2025 年中科院大类或
+            JCR 任一学科 Q1 筛选。
           </p>
           <div className="pair">
             <label>
@@ -143,6 +149,18 @@ export function Advanced({
           </div>
           {subscription && (
             <>
+              <label>
+                订阅优先词（可选，逗号分隔）
+                <input
+                  name="priority"
+                  maxLength={240}
+                  defaultValue={options.priority}
+                  placeholder="例如 brain, neuroimaging, glioma"
+                />
+                <span className="hint">
+                  在本订阅分组中，标题或摘要包含任一优先词的论文靠前显示，不排除其他论文。
+                </span>
+              </label>
               <label>
                 收件箱候选保留天数（0 为永久保留）
                 <input

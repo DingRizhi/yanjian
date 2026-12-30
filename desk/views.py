@@ -31,7 +31,7 @@ from .models import (
     TranslationPreference,
 )
 from .network import cipher, chat, MAX_PDF
-from .sources import lookup, SOURCES, search
+from .sources import lookup, SOURCES, search, query_expression
 from .ranking import options, publication_fields, publication_info
 from .tasks import (
     PROMPTS,
@@ -538,8 +538,15 @@ def action_for(request, d, action):
         f.hour = int(d["hour"])
         f.sources = [s for s in SOURCES if s in d["sources"]]
         f.filters = options(d)
-        if f.filters["published"]:
-            f.sources = [s for s in f.sources if s != "arXiv"]
+        priority = d.get("priority", "").strip()
+        if priority:
+            if len(priority) > 240:
+                raise ValueError("订阅优先词最多 240 个字符")
+            f.filters["priority"] = priority
+        if f.filters["published"] and f.sources == ["arXiv"]:
+            raise ValueError("刊会筛选需要同时选择 PubMed 或 OpenAlex")
+        if "arXiv" in f.sources or f.filters.get("title_abstract"):
+            query_expression(f.query, "arXiv", f.filters.get("title_abstract"))
         if not f.sources or not 0 <= f.hour <= 23:
             raise ValueError("请选择来源和订阅时间")
         with transaction.atomic():

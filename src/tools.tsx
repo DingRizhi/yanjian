@@ -342,8 +342,13 @@ export function Tools({ page, state, run, edit, toast, go }: ToolsProps) {
                   </div>
                 )}
               <p>
-                {f.filters.published ? "仅已发表 · " : ""}
-                {f.filters.ranks?.map((r) => ranks[r]).join(" 或 ")}{" "}
+                {f.filters.title_abstract && "标题和摘要 · "}
+                {f.filters.published &&
+                  (f.sources.includes("arXiv")
+                    ? "arXiv 预印本 + 已发表 · "
+                    : "仅已发表 · ")}
+                {!!f.filters.ranks?.length &&
+                  f.filters.ranks.map((r) => ranks[r]).join(" 或 ") + " · "}
                 {f.filters.days ? "近 " + f.filters.days + " 天 · " : ""}每源{" "}
                 {f.filters.limit || 10} 篇 ·{" "}
                 {f.filters.retention

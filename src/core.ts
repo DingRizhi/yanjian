@@ -1,6 +1,8 @@
 export type Folder = { id: number; name: string; parent_id: number | null };
 export type Feed = {
   filters: {
+    title_abstract?: boolean;
+    priority?: string;
     published?: boolean;
     ranks?: string[];
     limit?: number;

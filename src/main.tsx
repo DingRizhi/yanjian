@@ -273,7 +273,12 @@ function Desk({
     clearFilters();
     expand(0);
     edit(null);
-    sort(name === "最近阅读" ? "最近阅读" : "添加时间");
+    const priority = s.feeds.some(
+      (f) => name === "feed:" + f.id && f.filters.priority,
+    );
+    sort(
+      priority ? "订阅优先词" : name === "最近阅读" ? "最近阅读" : "添加时间",
+    );
     window.scrollTo(0, 0);
     if (innerWidth <= 850) toggle(false);
   }
@@ -319,6 +324,22 @@ function Desk({
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
+  if (order === "订阅优先词" && feed?.filters.priority) {
+    const terms = feed.filters.priority
+      .toLowerCase()
+      .split(/[,，]/)
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const preferred = new Set(
+      filtered.filter((p) => {
+        const text = (p.title + " " + p.abstract).toLowerCase();
+        return terms.some((term) => text.includes(term));
+      }),
+    );
+    filtered.sort(
+      (a, b) => Number(preferred.has(b)) - Number(preferred.has(a)),
+    );
+  }
   if (order === "发表时间 ↓" || order === "发表时间 ↑")
     filtered.sort((a, b) => {
       if (!a.date || !b.date) return Number(!!b.date) - Number(!!a.date);
@@ -886,6 +907,9 @@ function Desk({
                   defaultValue="添加时间"
                   onChange={(v) => changeFilter(sort, v)}
                   options={[
+                    ...(feed?.filters.priority
+                      ? [["订阅优先词", "订阅优先词"] as [string, string]]
+                      : []),
                     ["添加时间", "添加时间"],
                     ["发表时间 ↓", "发表时间 · 最新优先"],
                     ["发表时间 ↑", "发表时间 · 最早优先"],

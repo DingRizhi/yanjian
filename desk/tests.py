@@ -158,6 +158,107 @@ class DeskTests(TestCase):
         process_one()
         self.assertEqual(Paper.objects.count(), 3)
 
+    @patch.dict(
+        "desk.sources.SOURCES",
+        {
+            "arXiv": lambda *args, **kwargs: [{"title": "preprint", "source": "arXiv"}],
+            "OpenAlex": lambda *args, **kwargs: [
+                {"title": "top conference", "published": True, "ranks": ["ccf"]},
+                {"title": "unranked", "published": True, "ranks": []},
+                {"title": "not published", "published": False, "ranks": ["jcr"]},
+            ],
+            "PubMed": lambda *args, **kwargs: [
+                {"title": "Q1 study", "published": True, "ranks": ["jcr"]},
+                {"title": "unranked journal", "published": True, "ranks": []},
+            ],
+        },
+    )
+    def test_mixed_feed_keeps_preprints_and_filters_publications(self):
+        from pathlib import Path
+
+        with TemporaryDirectory() as data, override_settings(DATA=Path(data)):
+            for path in ("CCF2026.csv", "JCR2025.csv"):
+                (Path(data) / path).touch()
+            args = dict(
+                name="mixed",
+                query='("any-to-any" OR "missing modality") AND MRI',
+                hour=9,
+                criteria="",
+                sources=["arXiv", "OpenAlex", "PubMed"],
+                ranks=["ccf", "jcr"],
+                title_abstract=True,
+                sync_now=True,
+            )
+            self.assertEqual(self.post("feed", **args).status_code, 200)
+            feed = Feed.objects.get(name="mixed")
+            self.assertCountEqual(feed.sources, args["sources"])
+            self.assertTrue(feed.filters["title_abstract"])
+            self.assertTrue(feed.filters["published"])
+            process_one()
+            self.assertCountEqual(
+                feed.match_set.values_list("paper__title", flat=True),
+                ["preprint", "top conference", "Q1 study"],
+            )
+            args.update(id=feed.id, sources=["arXiv"])
+            self.assertEqual(self.post("feed", **args).status_code, 400)
+
+    @patch("desk.tasks.search", return_value=[{"title": "MRI", "abstract": "test"}])
+    def test_metadata_import_does_not_start_models(self, search):
+        from .tasks import sync_feed
+
+        provider = Provider.objects.create(owner=self.a, name="test")
+        for task in ("title", "screen"):
+            Binding.objects.create(owner=self.a, provider=provider, task=task)
+        TranslationPreference.objects.create(owner=self.a, mode="all")
+        self.feed.sources = ["arXiv"]
+        sync_feed(self.feed, queue_models=False)
+        self.assertEqual(self.feed.match_set.count(), 1)
+        self.assertFalse(Job.objects.exists())
+        sync_feed(self.feed)
+        self.assertEqual(Job.objects.get().kind, "screen")
+
+    @patch("desk.sources.get")
+    def test_boolean_query_per_source(self, get):
+        from .sources import search, query_expression
+
+        q = '("any-to-any" OR "missing MRI") synthesis'
+        opts = dict(title_abstract=True, days=30)
+        get.return_value.content = b"<feed/>"
+        search("arXiv", q, opts)
+        expr = get.call_args.kwargs["search_query"]
+        self.assertIn(
+            '(ti:"any-to-any" OR abs:"any-to-any") OR (ti:"missing MRI" OR abs:"missing MRI")',
+            expr,
+        )
+        self.assertIn("AND (ti:synthesis OR abs:synthesis)) AND submittedDate:", expr)
+        self.assertEqual(
+            query_expression("brain MRI", "arXiv"), "all:brain AND all:MRI"
+        )
+        get.return_value.json.return_value = {
+            "results": [],
+            "esearchresult": {"idlist": []},
+        }
+        search("PubMed", q, opts)
+        self.assertEqual(
+            get.call_args.kwargs["term"],
+            '("any-to-any"[tiab] OR "missing MRI"[tiab]) AND synthesis[tiab]',
+        )
+        search("OpenAlex", q, opts)
+        self.assertIn(
+            'title_and_abstract.search:("any-to-any" OR "missing MRI") AND synthesis',
+            get.call_args.kwargs["filter"],
+        )
+        for bad in [
+            "brain OR",
+            "(MRI",
+            '""',
+            '"MRI',
+            "MRI AND OR brain",
+            "brain,filter:other",
+        ]:
+            with self.assertRaises(ValueError):
+                query_expression(bad, "arXiv", True)
+
     def setUp(self):
         self.a = User.objects.create_user("alice")
         self.b = User.objects.create_user("bob")

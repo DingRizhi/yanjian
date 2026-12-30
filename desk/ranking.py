@@ -18,6 +18,8 @@ def options(data):
     if missing:
         raise ValueError("服务器缺少分区目录：" + "、".join(missing))
     values = {"published": bool(data.get("published") or ranks), "ranks": ranks}
+    if data.get("title_abstract"):
+        values["title_abstract"] = True
     for key, default, low, high in [
         ("limit", 10, 1, 50),
         ("days", 0, 0, 3650),
